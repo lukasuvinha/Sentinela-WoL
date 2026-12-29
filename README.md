@@ -81,7 +81,10 @@ sentinela-wol/
 ├── platformio.ini            # env esp32dev, platform fixado em 7.1.1
 ├── src/
 │   ├── main.cpp              # firmware
+│   ├── historico.h           # historico de ocorrencias, sem Arduino
 │   └── secrets.example.h     # template publico, so placeholders
+├── test/
+│   └── test_historico/       # testes que rodam no PC
 └── .vscode/
     └── extensions.json       # recomenda a extensao PlatformIO
 ```
@@ -608,6 +611,30 @@ O preço do tamanho fixo é o truncamento: uma mensagem que passe de 56
 bytes é cortada em silêncio pelo `snprintf`. Com nome de máquina curto
 isso não acontece.
 
+### Quedas seguidas de Wi-Fi viram uma linha só
+
+O firmware olha o Wi-Fi a cada 50 ms, então percebe toda oscilação. Com
+uma linha para a queda e outra para a volta, dez oscilações enchiam as 20
+posições e apagavam o que importa: quando a máquina caiu e quando subiu.
+
+Por isso as quedas seguidas dividem uma linha, com o total, a volta mais
+demorada e há quanto tempo foi cada queda, da mais antiga para a mais
+recente:
+
+```
+ha 12min
+Wi-Fi caiu 3 vezes - pior volta 31 s
+ha 2h 10min, ha 1h 45min, ha 12min
+```
+
+- **"Seguidas" quer dizer sem outra ocorrência no meio**, por mais tempo
+  que passe entre elas. Se a máquina parar de responder entre duas quedas,
+  a página mostra três linhas, na ordem em que aconteceram.
+- **A lista guarda as 20 últimas quedas.** Passando disso, as mais antigas
+  saem da lista, que passa a começar com `ultimas 20:`, mas continuam no
+  total.
+- **Os tempos são relativos** porque o aparelho não sabe que horas são.
+
 ### O critério: só ocorrências, nunca rotina
 
 Entra no histórico o que é **evento**: boot, conexão de Wi-Fi, queda e
@@ -639,7 +666,7 @@ transcrito aqui de propósito.
 | Categoria | Quando entra |
 |---|---|
 | Boot | Uma vez por inicialização, antes de tudo |
-| Transição de Wi-Fi | Primeira conexão, queda e reconexão — os três com textos distintos |
+| Transição de Wi-Fi | Primeira conexão; queda e volta, com as seguidas agrupadas numa linha |
 | Mudança de estado do alvo | Passou a responder, ou parou de responder |
 | Wake-on-LAN enviado | Uma por tentativa, com o número da tentativa e quantos pacotes saíram |
 | Erro | Falha que o firmware detectou e não conseguiu resolver sozinho |
@@ -797,7 +824,8 @@ Demais regras:
   git add -A && git status --porcelain
   ```
   Devem aparecer apenas: `.gitignore`, `README.md`, `platformio.ini`,
-  `src/main.cpp`, `src/secrets.example.h` e `.vscode/extensions.json`.
+  `src/main.cpp`, `src/historico.h`, `src/secrets.example.h`,
+  `test/test_historico/test_main.cpp` e `.vscode/extensions.json`.
 - Se `secrets.h` for commitado por acidente, tratar a senha como vazada:
   **trocar a senha do Wi-Fi**. Remover o arquivo num commit seguinte não
   resolve — o valor continua no histórico do git.
@@ -898,6 +926,7 @@ PlatformIO:
 cd /caminho/para/sentinela-wol
 pio run                 # compila
 pio run -t upload       # compila e grava na placa
+pio test -e native      # testa o historico no PC, sem placa
 pio device monitor      # abre a serial a 115200
 ```
 
@@ -911,7 +940,7 @@ Algumas placas exigem segurar o botão **BOOT** durante o início do
 upload (quando aparece `Connecting....`), soltando depois.
 
 Referência de tamanho de um build limpo (esp32dev, 4 MB flash):
-RAM 14,3% (46.776 B), Flash 60,1% (787.265 B).
+RAM 14,8% (48.592 B), Flash 60,1% (788.165 B).
 
 <!-- Estes dois numeros sao MEDIDOS, nao mantidos a mao: saem do
      "pio run" e mudam a cada alteracao que mexa no tamanho do binario.
@@ -1379,8 +1408,8 @@ recuperação escolhido.
 
 ## Estado conhecido
 
-- **Sem teste automatizado.** O firmware é simples o suficiente para
-  validar por serial monitor.
+- **Teste automatizado só do histórico.** `pio test -e native` roda no PC,
+  sem placa. O resto do firmware é validado por serial monitor.
 - **Sem OTA.** Cada mudança exige cabo USB.
 - **Nada é gravado em disco.** Existe a página de status e existe o
   histórico de 20 ocorrências, mas os dois vivem em RAM: o reinício os

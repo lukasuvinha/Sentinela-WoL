@@ -24,6 +24,7 @@
 #include <WiFiUdp.h>
 #include <WebServer.h>   // vem no core do ESP32; nao exige lib_deps
 #include "secrets.h"     // credenciais reais - fica fora do git
+#include "historico.h"   // historico de ocorrencias; testado no PC
 
 // ---- Migracao do formato do secrets.h (1.x -> 2.x) -------------------
 // Estas diretivas existem para que um secrets.h no formato antigo produza
@@ -613,50 +614,24 @@ Vigilancia vigilancia[N_ALVOS];
 // ---------------------------------------------------------------
 // Historico de ocorrencias
 // ---------------------------------------------------------------
-// Vetor circular de tamanho FIXO, reservado uma vez e imutavel dali em
-// diante. Sem String, sem new, sem malloc, sem std::vector.
-//
-// A razao e direta: este aparelho fica meses ligado registrando eventos.
-// Texto de tamanho dinamico neste caminho significaria alocar e liberar
-// blocos de tamanhos variados milhares de vezes, que e a receita de
-// fragmentacao de heap - exatamente o problema de memoria que o projeto
-// passou uma revisao inteira descartando. Nao faz sentido reintroduzi-lo
-// pela porta dos fundos so para ter um log bonito.
-//
-// Entram aqui apenas OCORRENCIAS, nunca o tique de rotina. Com o
-// "continua online" de cada ciclo, as 20 posicoes se esgotariam em 100
-// minutos e o historico nao serviria para nada.
-const int HISTORICO_TAMANHO = 20;
-const int HISTORICO_TEXTO   = 56;
+// O vetor, os textos de Wi-Fi e as contas de tempo moram em historico.h,
+// sem nada de Arduino, para poderem ser testados no PC. Aqui fica so a
+// ponte: o vetor global e o millis().
 
-// Se este valor mudar, a conta do ALVO_NOME_MAX (la em cima, junto dos
+// Se HISTORICO_TEXTO mudar, a conta do ALVO_NOME_MAX (la em cima, junto dos
 // static_assert do nome) deixa de valer. Esta trava obriga a refazer.
 static_assert(HISTORICO_TEXTO == HISTORICO_TEXTO_ESPELHO,
               "HISTORICO_TEXTO mudou. Refaca a conta do ALVO_NOME_MAX, que "
               "dimensiona o nome do alvo a partir deste tamanho.");
 
-struct Ocorrencia {
-  unsigned long quando;
-  char texto[HISTORICO_TEXTO];
-};
+Historico historico;   // global, entao nasce zerado
 
-Ocorrencia historico[HISTORICO_TAMANHO];
-int historicoProximo = 0;   // onde a proxima entrada sera escrita
-int historicoTotal   = 0;   // quantas ja foram gravadas (satura em HISTORICO_TAMANHO)
-
-// printf-like, mas escrevendo direto no espaco ja reservado. O snprintf
-// trunca no limite do buffer em vez de estourar.
+// printf-like, mas escrevendo direto no espaco ja reservado.
 void registrar(const char* formato, ...) {
-  Ocorrencia& o = historico[historicoProximo];
-  o.quando = millis();
-
   va_list args;
   va_start(args, formato);
-  vsnprintf(o.texto, HISTORICO_TEXTO, formato, args);
+  registrarEm(historico, millis(), formato, args);
   va_end(args);
-
-  historicoProximo = (historicoProximo + 1) % HISTORICO_TAMANHO;
-  if (historicoTotal < HISTORICO_TAMANHO) historicoTotal++;
 }
 
 // ---------------------------------------------------------------
@@ -872,7 +847,7 @@ void garantirWiFi() {
 
   if (jaConectouWiFi) {
     Serial.println("Wi-Fi desconectado. Reconectando...");
-    registrar("Wi-Fi caiu - reconectando");
+    registrarQuedaWifi(historico, millis());
   } else {
     Serial.println("Conectando no Wi-Fi...");
     registrar("Conectando no Wi-Fi");
@@ -976,7 +951,7 @@ void garantirWiFi() {
   // anunciava. Reconexao normal marca 0 ou 1 s e nao polui.
   const unsigned long levou = (millis() - inicio) / 1000UL;
   if (jaConectouWiFi) {
-    registrar("Wi-Fi reconectado apos %lu s", levou);
+    registrarVoltaWifi(historico, millis(), levou);
   } else {
     registrar("Wi-Fi conectado apos %lu s", levou);
   }
@@ -1055,16 +1030,7 @@ void atenderWeb() {
   server.handleClient();
 }
 
-// Escreve "3d 4h 12min" em buf. Omite as unidades maiores quando zero.
-void formatarDuracao(char* buf, size_t tam, unsigned long ms) {
-  unsigned long s = ms / 1000UL;
-  unsigned long d = s / 86400UL;
-  unsigned long h = (s % 86400UL) / 3600UL;
-  unsigned long m = (s % 3600UL) / 60UL;
-  if (d > 0)      snprintf(buf, tam, "%lud %luh %lumin", d, h, m);
-  else if (h > 0) snprintf(buf, tam, "%luh %lumin", h, m);
-  else            snprintf(buf, tam, "%lumin", m);
-}
+// formatarDuracao() mora em historico.h, que tambem precisa dela.
 
 const char* nomeEstado(EstadoAlvo estado) {
   switch (estado) {
@@ -1262,16 +1228,25 @@ void paginaStatus() {
   // maquinas: quando houver mais de uma, o texto de cada ocorrencia ja
   // carrega o nome (ver registrar()).
   enviarHtml("<h2>Ocorrencias</h2><ul>");
-  if (historicoTotal == 0) {
+  if (historico.total == 0) {
     enviarHtml("<li>nenhuma ainda</li>");
   } else {
-    for (int i = 0; i < historicoTotal; i++) {
-      int idx = (historicoProximo - 1 - i + HISTORICO_TAMANHO * 2) % HISTORICO_TAMANHO;
-      formatarDuracao(t1, sizeof(t1), agora - historico[idx].quando);
+    for (int i = 0; i < historico.total; i++) {
+      const Ocorrencia& o = ocorrencia(historico, i);
+      formatarDuracao(t1, sizeof(t1), agora - o.quando);
       snprintf(buf, sizeof(buf),
-               "<li><span class='t'>ha %s</span><br>%s</li>",
-               t1, historico[idx].texto);
+               "<li><span class='t'>ha %s</span><br>%s", t1, o.texto);
       enviarHtml(buf);
+      // Quando foi cada queda de Wi-Fi, se a linha agrupa mais de uma. Vai
+      // em buffer proprio: a lista cheia nao cabe em buf.
+      char quedas[QUEDAS_TEXTO];
+      formatarQuedas(quedas, sizeof(quedas), o, agora);
+      if (quedas[0] != '\0') {
+        enviarHtml("<br><span class='t'>");
+        enviarHtml(quedas);
+        enviarHtml("</span>");
+      }
+      enviarHtml("</li>");
     }
   }
   enviarHtml("</ul>");
