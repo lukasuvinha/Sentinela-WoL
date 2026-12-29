@@ -151,6 +151,7 @@ void copia_que_sumiu_ou_nao_le_e_refeita() {
   ligar(); mem.tamanho[1] = 0;
   ligar();
   TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
+  TEST_ASSERT_EQUAL_INT(0, r.avisos);   // faltar nao e estrago: a luz pode ter acabado
   copiasIguaisEBoas("senha-antiga");
   mem.falhaAoLer[0] = true;
   ligar();
@@ -266,6 +267,26 @@ void firmware_antigo_nao_apaga_configuracao_mais_nova() {
     preencher(fabrica, "senha-antiga");
   }
 }
+void mais_nova_junto_de_estragada_tambem_nao_e_apagada() {
+  ligar(); maisNova(0); mem.dado[1][40] ^= 1;
+  ligar();
+  TEST_ASSERT_EQUAL_INT(ORIGEM_COMPILADA, r.origem);
+  TEST_ASSERT_EQUAL_INT(AVISO_MAIS_NOVA | AVISO_TUDO_ESTRAGADO, r.avisos);
+  TEST_ASSERT_EQUAL_INT(0, mem.gravacoes);
+}
+void doze_maquinas_sobrevivem_e_se_refazem() {
+  fabrica.total = 12;
+  for (int i = 1; i < 12; i++) {
+    fabrica.maquinas[i] = fabrica.maquinas[0];
+    snprintf(fabrica.maquinas[i].nome, sizeof(fabrica.maquinas[i].nome), "maquina-%d", i);
+    fabrica.maquinas[i].ip[3]  = (uint8_t)(100 + i);
+    fabrica.maquinas[i].mac[5] = (uint8_t)(1 + i);
+  }
+  ligar(); mem.dado[0][480] ^= 1; ligar();
+  TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
+  TEST_ASSERT_EQUAL_MEMORY(&fabrica, &r.config, sizeof(Config));
+  copiasIguaisEBoas("senha-antiga");
+}
 void configuracao_maior_que_o_buffer_conta_como_mais_nova() {
   ligar(); mem.tamanho[0] = mem.tamanho[1] = 1000;
   ligar();
@@ -295,6 +316,20 @@ void impressao_muda_com_qualquer_campo() {
   c = fabrica; c.maquinas[0].mac[5]++;
   TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
   c = fabrica; c.mascara[2] = 0;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.ssid[0]++;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.senha[0]++;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.ip[3]++;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.gateway[3]++;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.maquinas[0].nome[0]++;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.maquinas[0].ip[3]++;
+  TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
+  c = fabrica; c.total = 2;
   TEST_ASSERT_NOT_EQUAL(base, impressaoDaConfig(c));
 }
 // D-12: a senha nao pode chegar a tela nenhuma.
@@ -335,6 +370,8 @@ int main() {
   RUN_TEST(memoria_cheia_ou_mentirosa_avisa_e_segue);
   RUN_TEST(gravacao_que_falha_nao_estraga_a_copia_boa);
   RUN_TEST(firmware_antigo_nao_apaga_configuracao_mais_nova);
+  RUN_TEST(mais_nova_junto_de_estragada_tambem_nao_e_apagada);
+  RUN_TEST(doze_maquinas_sobrevivem_e_se_refazem);
   RUN_TEST(configuracao_maior_que_o_buffer_conta_como_mais_nova);
   RUN_TEST(secrets_novo_ruim_mantem_a_salva);
   RUN_TEST(secrets_ruim_sem_nada_salvo_usa_como_hoje);

@@ -1100,8 +1100,7 @@ inline void enviarHtml(const char* s) {
 }
 
 // Um cartao por maquina vigiada. Esta funcao existe separada de proposito:
-// hoje ela e chamada UMA vez, porque so existe um alvo, mas e exatamente o
-// trecho que vira um laco quando o projeto passar a acordar varias. Tudo
+// e o trecho que se repete, uma vez por maquina da configuracao. Tudo
 // que e especifico de uma maquina esta aqui dentro - nome, estado, ha
 // quanto tempo, endereco e os contadores dela - e nada do aparelho.
 //
@@ -1244,8 +1243,8 @@ void paginaStatus() {
   //      esta com pressa.
   // Com varias maquinas, so o passo 1 cresce, e cresce por repeticao.
   // O contentor da grade fica AQUI, e nao dentro de emitirBlocoMaquina():
-  // ele e de todas as maquinas, nao de uma. Com varias, o laco vai aqui
-  // dentro e o CSS faz o resto - empilhado no celular, lado a lado no PC,
+  // ele e de todas as maquinas, nao de uma. Com varias, o laco abaixo
+  // repete e o CSS faz o resto - empilhado no celular, lado a lado no PC,
   // sem media query e sem JavaScript:
   //
   //   repeat(auto-fit, minmax(min(100%, 300px), 340px))
