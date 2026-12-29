@@ -100,8 +100,8 @@ const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 //
 // Ipv4 e Mac sao structs com construtor que EXIGE 4 e 6 argumentos, e nao
 // vetores comuns. A diferenca decide um defeito silencioso: vetor comum
-// aceita { 192, 168, 1 } e preenche o que falta com ZERO, entao o alvo
-// viraria 192.168.1.0 sem uma unica mensagem, e a sentinela passaria a
+// aceita { 192, 0, 2 } e preenche o que falta com ZERO, entao o alvo
+// viraria 192.0.2.0 sem uma unica mensagem, e a sentinela passaria a
 // pingar um endereco que nao existe. Com construtor, faltar um argumento
 // e erro de compilacao, com o numero da linha.
 //
@@ -466,7 +466,7 @@ constexpr bool algumMacRepetido(int i) {
 }
 
 // --- "copiei o template e esqueci de editar", agora na lista ---
-constexpr Ipv4 IP_EXEMPLO  = Ipv4(192, 168, 1, 100);
+constexpr Ipv4 IP_EXEMPLO  = Ipv4(192, 0, 2, 100);
 constexpr Mac  MAC_EXEMPLO = Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF);
 constexpr bool algumIpExemplo(int i) {
   return i != N_ALVOS && (mesmoIp(ALVOS[i].ip, IP_EXEMPLO, 0) || algumIpExemplo(i + 1));
@@ -536,8 +536,8 @@ static_assert(sizeof(GATEWAY_CONFERENCIA) == 4,
 static_assert(sizeof(MASCARA_CONFERENCIA) == 4,
               "SECRET_MASCARA_REDE precisa ter exatamente 4 octetos em src/secrets.h.");
 
-constexpr uint8_t ESP32_EXEMPLO[]   = { 192, 168, 1, 197 };
-constexpr uint8_t GATEWAY_EXEMPLO[] = { 192, 168, 1, 1 };
+constexpr uint8_t ESP32_EXEMPLO[]   = { 192, 0, 2, 197 };
+constexpr uint8_t GATEWAY_EXEMPLO[] = { 192, 0, 2, 1 };
 
 static_assert(!mesmoVetor(ESP32_CONFERENCIA, ESP32_EXEMPLO, 4),
               "SECRET_ESP32_IP ainda e o exemplo. Escolha em src/secrets.h um IP livre, "

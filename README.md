@@ -135,7 +135,7 @@ $EDITOR src/secrets.h
 
 ```c
 #define SECRET_ALVOS { \
-  { "servidor", Ipv4(192, 168, 1, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
+  { "servidor", Ipv4(192, 0, 2, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
 }
 ```
 
@@ -154,8 +154,8 @@ sistema de arquivos para dentro do firmware.
 #### Por que `Ipv4(...)` e `Mac(...)`, e não listas de números
 
 Porque uma lista de números aceita a quantidade errada **em silêncio**.
-Escrever `{192, 168, 1}` num vetor de quatro preenche o que falta com
-zero: o alvo vira `192.168.1.0`, o firmware compila, grava, roda, e fica
+Escrever `{192, 0, 2}` num vetor de quatro preenche o que falta com
+zero: o alvo vira `192.0.2.0`, o firmware compila, grava, roda, e fica
 pingando um endereço que não existe — sem uma única mensagem em lugar
 nenhum.
 
@@ -191,14 +191,14 @@ Antes:
 ```c
 #define SECRET_ALVO_NOME     "servidor"
 #define SECRET_ALVO_MAC      0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF
-#define SECRET_ALVO_IP       192, 168, 1, 100
+#define SECRET_ALVO_IP       192, 0, 2, 100
 ```
 
 Depois:
 
 ```c
 #define SECRET_ALVOS { \
-  { "servidor", Ipv4(192, 168, 1, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
+  { "servidor", Ipv4(192, 0, 2, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
 }
 ```
 
@@ -819,9 +819,9 @@ Demais regras:
 
 Endereço de exemplo, em qualquer lugar que vá para o repositório —
 comentário do código, README, `secrets.example.h`, mensagem de commit —
-usa a faixa `192.168.1.x`, nome de máquina genérico e o MAC
-`AA:BB:CC:DD:EE:FF`. Na prosa, onde o valor não precisa ser concreto, o
-README escreve `192.168.X.Y`.
+usa a faixa `192.0.2.x`, reservada para documentação pela RFC 5737, nome
+de máquina genérico e o MAC `AA:BB:CC:DD:EE:FF`. Na prosa, onde o valor
+não precisa ser concreto, o README escreve `192.168.X.Y`.
 
 A regra existe porque a violação já aconteceu duas vezes, e das duas o
 gesto foi o mesmo: escrever o exemplo copiando o valor que estava na tela.
@@ -1420,7 +1420,7 @@ recuperação escolhido.
   nem estouro de buffer.
 - Conversão de `IPAddress` para o `ip4_addr_t` do lwIP conferida contra
   as macros reais (`LWIP_MAKEU32` + `PP_HTONL`): os dois lados produzem
-  `0x6401A8C0` para `192.168.1.100`. Um erro de ordem de bytes aqui faria
+  `0x640200C0` para `192.0.2.100`. Um erro de ordem de bytes aqui faria
   a sentinela pingar outro host sem avisar.
 
   <!-- A constante acima tem que ser a do endereço de EXEMPLO, e conferida

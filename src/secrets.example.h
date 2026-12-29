@@ -40,7 +40,7 @@
 // futura; por enquanto o build para se houver mais de uma, para que
 // nenhuma seja ignorada em silencio.
 #define SECRET_ALVOS { \
-  { "PREENCHER_NOME_DO_ALVO", Ipv4(192, 168, 1, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
+  { "PREENCHER_NOME_DO_ALVO", Ipv4(192, 0, 2, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
 }
 
 // --- Endereco do proprio ESP32 ---
@@ -49,11 +49,11 @@
 // distribui por DHCP - dentro dela, o roteador pode entregar o mesmo
 // endereco a outro aparelho e os dois somem da rede de forma
 // intermitente. Tem trava de quantidade e de valor de exemplo.
-#define SECRET_ESP32_IP      192, 168, 1, 197
+#define SECRET_ESP32_IP      192, 0, 2, 197
 
 // Endereco do roteador. Serve de gateway e de DNS.
 // Descobrir com: ip route | grep default
-#define SECRET_GATEWAY_IP    192, 168, 1, 1
+#define SECRET_GATEWAY_IP    192, 0, 2, 1
 
 // Mascara da rede local. E o UNICO campo sem trava de valor: 255.255.255.0
 // e a mascara legitima da maioria das redes domesticas, entao rejeitar
