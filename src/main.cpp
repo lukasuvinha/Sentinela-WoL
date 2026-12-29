@@ -25,6 +25,8 @@
 #include <WebServer.h>   // vem no core do ESP32; nao exige lib_deps
 #include "secrets.h"     // credenciais reais - fica fora do git
 #include "historico.h"   // historico de ocorrencias; testado no PC
+#include "html.h"        // nome de maquina nao vira codigo na pagina
+#include "configuracao_nvs.h"   // configuracao salva na placa; testada no PC
 
 // ---- Migracao do formato do secrets.h (1.x -> 2.x) -------------------
 // Estas diretivas existem para que um secrets.h no formato antigo produza
@@ -91,8 +93,10 @@ const char* FIRMWARE_VERSAO = "1.0";
 // Credenciais vem de src/secrets.h (arquivo no .gitignore).
 // Copie src/secrets.example.h se ainda nao existir.
 // A rede precisa ser 2.4 GHz - o ESP32 nao fala 5 GHz.
-const char* WIFI_SSID     = SECRET_WIFI_SSID;
-const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
+//
+// SSID, senha, enderecos e maquinas do secrets.h sao so o ponto de partida: a
+// placa importa e passa a usar a copia salva nela. Ver carregarConfiguracao().
+// Quem precisar de um desses valores le de carga.config, nunca do SECRET_*.
 
 // --- Alvo ---
 // ---- As maquinas vigiadas ------------------------------------------
@@ -146,7 +150,7 @@ struct Alvo {
 // verificacao custa ~3,6 s de ping, e o compromisso do projeto e olhar
 // cada maquina a cada 5 min. Doze deixam folga larga; o numero volta a
 // ser discutido quando o escalonador existir.
-constexpr int TETO_DE_ALVOS = 12;
+constexpr int TETO_DE_ALVOS = MAQUINAS_MAX;   // 12, em configuracao.h
 
 // Faixa aceitavel para o tempo de boot declarado de cada maquina.
 // Abaixo de 10 s nao existe maquina que suba; acima de 600 s o mais
@@ -174,9 +178,7 @@ constexpr int  N_ALVOS = sizeof(ALVOS) / sizeof(ALVOS[0]);
 // IP fixo para que a pagina de status tenha um endereco estavel. Com DHCP
 // o IP muda sem aviso e a pagina "some" justamente quando alguem precisa
 // dela. Ver o bloco em garantirWiFi() sobre como voltar a DHCP.
-IPAddress ESP32_IP(SECRET_ESP32_IP);
-IPAddress GATEWAY_IP(SECRET_GATEWAY_IP);
-IPAddress MASCARA_REDE(SECRET_MASCARA_REDE);
+// O endereco em uso esta em carga.config, com o do roteador e a mascara.
 
 // Broadcast "limitado": nao depende da faixa de IP da rede,
 // entao trocar de roteador/provedor nao exige mexer aqui.
@@ -282,6 +284,8 @@ static_assert(!mesmaString(SECRET_WIFI_SSID, "PREENCHER_SSID_AQUI"),
               "Preencha SECRET_WIFI_SSID em src/secrets.h antes de compilar.");
 static_assert(!vazia(SECRET_WIFI_SSID),
               "SECRET_WIFI_SSID esta vazio em src/secrets.h. Nao existe rede sem nome.");
+static_assert(comprimento(SECRET_WIFI_SSID) <= 32,
+              "SECRET_WIFI_SSID passa de 32 caracteres em src/secrets.h. Nenhuma rede Wi-Fi tem nome maior.");
 
 static_assert(!mesmaString(SECRET_WIFI_PASSWORD, "PREENCHER_SENHA_AQUI"),
               "Preencha SECRET_WIFI_PASSWORD em src/secrets.h antes de compilar.");
@@ -290,6 +294,8 @@ static_assert(!mesmaString(SECRET_WIFI_PASSWORD, "PREENCHER_SENHA_AQUI"),
 // aberta e escolha ruim para um aparelho que fica ligado permanentemente.
 static_assert(!vazia(SECRET_WIFI_PASSWORD),
               "SECRET_WIFI_PASSWORD esta vazia em src/secrets.h. Veja o comentario acima se a rede for aberta.");
+static_assert(comprimento(SECRET_WIFI_PASSWORD) <= 64,
+              "SECRET_WIFI_PASSWORD passa de 64 caracteres em src/secrets.h. O Wi-Fi nao aceita senha maior.");
 
 
 // ---- Teto do nome, e a conta que o produz ----------------------------
@@ -320,6 +326,8 @@ static_assert(!vazia(SECRET_WIFI_PASSWORD),
 // QUEM MEXER NO TEXTO DAS OCORRENCIAS PRECISA REFAZER ESTA CONTA. Se o
 // maior literal crescer, o teto abaixo tem que encolher na mesma medida.
 constexpr int ALVO_NOME_MAX = 18;
+static_assert(sizeof(Maquina::nome) == ALVO_NOME_MAX + 1,
+              "O nome em configuracao.h e o ALVO_NOME_MAX precisam andar juntos.");
 
 
 // Espelho de HISTORICO_TEXTO, que so e declarado mais adiante no arquivo.
@@ -567,9 +575,8 @@ enum EstadoAlvo { DESCONHECIDO, ONLINE, OFFLINE };
 
 // O estado da vigilancia de UMA maquina.
 //
-// vigilancia[] e um vetor PARALELO a ALVOS[]: vigilancia[i] descreve
-// ALVOS[i], e os dois tem exatamente o mesmo tamanho porque N_ALVOS
-// dimensiona os dois. Sem alocacao dinamica e sem String, pela mesma razao
+// vigilancia[] e um vetor PARALELO a carga.config.maquinas[]: vigilancia[i]
+// descreve maquinas[i], e MAQUINAS_MAX dimensiona os dois. Sem alocacao dinamica e sem String, pela mesma razao
 // do historico: o aparelho fica meses ligado, e memoria de tamanho
 // variavel neste caminho e fragmentacao garantida.
 //
@@ -609,7 +616,31 @@ struct Vigilancia {
   int wolTotal;
 };
 
-Vigilancia vigilancia[N_ALVOS];
+Vigilancia vigilancia[MAQUINAS_MAX];
+
+// ---------------------------------------------------------------
+// Configuracao em uso
+// ---------------------------------------------------------------
+Carga carga;
+
+// O secrets.h no formato da configuracao salva.
+void configuracaoCompilada(Config& c) {
+  memset(&c, 0, sizeof(c));   // os restos dos textos entram na impressao
+  snprintf(c.ssid, sizeof(c.ssid), "%s", SECRET_WIFI_SSID);
+  snprintf(c.senha, sizeof(c.senha), "%s", SECRET_WIFI_PASSWORD);
+  memcpy(c.ip, ESP32_CONFERENCIA, 4);
+  memcpy(c.gateway, GATEWAY_CONFERENCIA, 4);
+  memcpy(c.mascara, MASCARA_CONFERENCIA, 4);
+  c.total = N_ALVOS;
+  for (int i = 0; i < N_ALVOS; i++) {
+    Maquina& m = c.maquinas[i];
+    snprintf(m.nome, sizeof(m.nome), "%s", ALVOS[i].nome);
+    // Os int do secrets.h ja passaram pelas travas de faixa: cabem em um byte.
+    for (int k = 0; k < 4; k++) m.ip[k] = (uint8_t)ALVOS[i].ip.o[k];
+    for (int k = 0; k < 6; k++) m.mac[k] = (uint8_t)ALVOS[i].mac.b[k];
+    m.bootSegundos = (uint16_t)ALVOS[i].bootSegundos;
+  }
+}
 
 // ---------------------------------------------------------------
 // Historico de ocorrencias
@@ -632,6 +663,27 @@ void registrar(const char* formato, ...) {
   va_start(args, formato);
   registrarEm(historico, millis(), formato, args);
   va_end(args);
+}
+
+// ---------------------------------------------------------------
+// Carga da configuracao, uma vez por boot
+// ---------------------------------------------------------------
+// A senha nunca sai daqui: na serial e no historico so a origem e o erro.
+void carregarConfiguracao() {
+  Config compilada;
+  configuracaoCompilada(compilada);
+  MemoriaNvs memoria;
+  carregarConfig(memoria, compilada, carga);
+
+  Serial.print("Configuracao: ");
+  Serial.println(textoOrigem(carga.origem));
+  for (int aviso = 1; aviso <= AVISO_SECRETS_RUIM; aviso <<= 1) {
+    if (!(carga.avisos & aviso)) continue;
+    char texto[HISTORICO_TEXTO];
+    textoAviso(texto, sizeof(texto), carga, aviso);
+    Serial.println(texto);
+    registrar("%s", texto);
+  }
 }
 
 // ---------------------------------------------------------------
@@ -691,14 +743,8 @@ void reiniciar(const char* motivo) {
 
 // Retorna true so se a pilha de rede aceitou o pacote. Sem esse
 // retorno o programa imprimia "enviado" mesmo quando o envio falhava.
-bool enviarMagicPacket(const Alvo& alvo) {
+bool enviarMagicPacket(const Maquina& alvo) {
   byte pacote[102];
-
-  // O MAC vem da entrada da lista. Os campos de Mac sao int para que um
-  // valor fora de 0..255 chegue inteiro a trava de compilacao em vez de
-  // truncado; aqui, ja validados, cabem em byte.
-  byte mac[6];
-  for (int i = 0; i < 6; i++) mac[i] = (byte)alvo.mac.b[i];
 
   // 6 bytes 0xFF = assinatura fixa que identifica um magic packet
   for (int i = 0; i < 6; i++) {
@@ -707,7 +753,7 @@ bool enviarMagicPacket(const Alvo& alvo) {
 
   // MAC do alvo repetido 16x (6 x 16 = 96 bytes)
   for (int i = 0; i < 16; i++) {
-    memcpy(&pacote[6 + i * 6], mac, 6);
+    memcpy(&pacote[6 + i * 6], alvo.mac, 6);
   }
 
   if (udp.beginPacket(BROADCAST_IP, WOL_PORT) != 1) {
@@ -718,7 +764,7 @@ bool enviarMagicPacket(const Alvo& alvo) {
 }
 
 // Dispara o magic packet REPETICOES vezes. Retorna quantas sairam.
-int acordarAlvo(const Alvo& alvo) {
+int acordarAlvo(const Maquina& alvo) {
   int enviados = 0;
   for (int i = 0; i < REPETICOES; i++) {
     if (enviarMagicPacket(alvo)) enviados++;
@@ -752,10 +798,10 @@ static void aoFinalizarPing(esp_ping_handle_t hdl, void* args) {
 // se um defeito local virasse esse mesmo false, a sentinela passaria
 // a martelar WoL para sempre num alvo que talvez esteja no ar,
 // e o log culparia o alvo por um problema que e daqui.
-bool alvoResponde(const Alvo& alvo) {
+bool alvoResponde(const Maquina& alvo) {
   esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
 
-  IPAddress ip(alvo.ip.o[0], alvo.ip.o[1], alvo.ip.o[2], alvo.ip.o[3]);
+  IPAddress ip(alvo.ip);
 
   ip_addr_t destino;
   memset(&destino, 0, sizeof(destino));
@@ -870,14 +916,16 @@ void garantirWiFi() {
   // logo depois de "Wi-Fi OK. IP do ESP32:". A pagina de status continua
   // funcionando, so que num endereco que pode mudar sem aviso.
   //
-  // O ESP32_IP precisa estar FORA da faixa de DHCP do roteador. Dentro
+  // O IP do ESP32 precisa estar FORA da faixa de DHCP do roteador. Dentro
   // dela, o roteador pode entregar o mesmo endereco a outro aparelho e
   // criar conflito - os dois somem da rede de forma intermitente, que e
   // dos sintomas mais chatos de diagnosticar.
-  WiFi.config(ESP32_IP, GATEWAY_IP, MASCARA_REDE, GATEWAY_IP);
+  const Config& c = carga.config;
+  WiFi.config(IPAddress(c.ip), IPAddress(c.gateway), IPAddress(c.mascara),
+              IPAddress(c.gateway));
   // ---------------- IP FIXO - fim do bloco -------------------
 
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(c.ssid, c.senha);
 
   const unsigned long inicio = millis();
   while (WiFi.status() != WL_CONNECTED) {
@@ -908,7 +956,7 @@ void garantirWiFi() {
       //
       //     inicio = millis();          // rearma o timeout e continua
       //     WiFi.disconnect();
-      //     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      //     WiFi.begin(c.ssid, c.senha);
       //     continue;
       //
       //   'inicio' precisa deixar de ser const para isso funcionar.
@@ -1002,10 +1050,10 @@ void garantirWiFi() {
 //   }
 // }
 
-void imprimirMacAlvo(const Alvo& alvo) {
+void imprimirMacAlvo(const Maquina& alvo) {
   for (int i = 0; i < 6; i++) {
-    if (alvo.mac.b[i] < 0x10) Serial.print("0");
-    Serial.print(alvo.mac.b[i], HEX);
+    if (alvo.mac[i] < 0x10) Serial.print("0");
+    Serial.print(alvo.mac[i], HEX);
     if (i < 5) Serial.print(":");
   }
 }
@@ -1057,25 +1105,23 @@ inline void enviarHtml(const char* s) {
 // que e especifico de uma maquina esta aqui dentro - nome, estado, ha
 // quanto tempo, endereco e os contadores dela - e nada do aparelho.
 //
-// A assinatura ja e a da etapa 3: recebe a maquina e o estado dela por
-// parametro, e nao le global nenhuma. Hoje quem chama passa ALVOS[0] e
-// vigilancia[0] uma vez so; quando houver N, o corpo NAO muda - muda
-// apenas o laco de quem chama.
-void emitirBlocoMaquina(unsigned long agora, const Alvo& alvo,
+// Recebe a maquina e o estado dela por parametro, e nao le global nenhuma.
+void emitirBlocoMaquina(unsigned long agora, const Maquina& alvo,
                         const Vigilancia& v) {
   // Mesma regra do buffer de paginaStatus: o snprintf trunca em silencio e
   // o corte cai dentro de uma tag.
   //
   // O maior snprintf DESTA funcao e o cabecalho do cartao: 96 bytes de HTML
-  // literal, mais ate 18 do nome da maquina (teto garantido pelo
-  // static_assert do nome), 3 da classe de cor, 11 de "verificando" e 20
-  // da duracao.
-  // Pior caso ~148 bytes.
+  // literal, mais ate 108 do nome da maquina (18 sinais, cada um trocado por
+  // ate 6 letras), 3 da classe de cor, 11 de "verificando" e 20 da duracao.
+  // Pior caso ~238 bytes.
   //
   // A tabela vem em tres snprintf e nao em um: as seis linhas juntas
   // passariam de 320 bytes. Nao junte.
   char buf[320];
   char t1[32], t2[32];
+  char nome[(sizeof(alvo.nome) - 1) * 6 + 1];
+  escaparHtml(nome, sizeof(nome), alvo.nome);
 
   // Nome em cima, em cor neutra; o estado colorido logo abaixo. Juntar os
   // dois na mesma linha pintava o nome da maquina de verde, o que lia como
@@ -1086,10 +1132,10 @@ void emitirBlocoMaquina(unsigned long agora, const Alvo& alvo,
   snprintf(buf, sizeof(buf),
            "<div class='maq'><div class='nome'>%s</div>"
            "<div class='big %s'>%s</div><div class='t'>ha %s</div><table>",
-           alvo.nome, cor, nomeEstado(v.estado), t1);
+           nome, cor, nomeEstado(v.estado), t1);
   enviarHtml(buf);
 
-  // Identificacao da maquina: os valores compilados, vindos do secrets.h.
+  // Identificacao da maquina, da configuracao em uso.
   //
   // O IP sai dos quatro octetos da lista, e nao de IPAddress::toString():
   // aquela chamada devolve String, ou seja, uma alocacao de heap por
@@ -1098,9 +1144,9 @@ void emitirBlocoMaquina(unsigned long agora, const Alvo& alvo,
   snprintf(buf, sizeof(buf),
            "<tr><td>IP</td><td>%d.%d.%d.%d</td></tr>"
            "<tr><td>MAC</td><td>%02X:%02X:%02X:%02X:%02X:%02X</td></tr>",
-           alvo.ip.o[0], alvo.ip.o[1], alvo.ip.o[2], alvo.ip.o[3],
-           alvo.mac.b[0], alvo.mac.b[1], alvo.mac.b[2],
-           alvo.mac.b[3], alvo.mac.b[4], alvo.mac.b[5]);
+           alvo.ip[0], alvo.ip[1], alvo.ip[2], alvo.ip[3],
+           alvo.mac[0], alvo.mac[1], alvo.mac[2],
+           alvo.mac[3], alvo.mac[4], alvo.mac[5]);
   enviarHtml(buf);
 
   // Ritmo da vigilancia desta maquina.
@@ -1137,8 +1183,6 @@ void paginaStatus() {
   // O maior snprintf DESTA funcao e o dos reinicios: 88 bytes de HTML
   // literal, mais ate 10 do contador e ate 47 do rtcMotivo, que e um
   // char[48]. Pior caso ~145 bytes, menos da metade do buffer.
-  // (O segundo maior e a linha de ocorrencia: 39 literais + 20 de duracao
-  // + ate 55 do texto do historico = ~114.)
   //
   // Os pedacos de uma maquina nao estao aqui: foram para
   // emitirBlocoMaquina(), que tem buffer proprio e conta propria.
@@ -1217,11 +1261,9 @@ void paginaStatus() {
   // min(100%, 300px) do minimo tambem nao e enfeite: sem ele, tela mais
   // estreita que 300px ganha rolagem horizontal.
   enviarHtml("<div class='maqs'>");
-  // UMA chamada, de proposito. O laco sobre N_ALVOS entra na etapa 3,
-  // junto com a saida da trava de N_ALVOS == 1 - esta etapa troca o miolo
-  // e nao o que a pagina mostra. A assinatura ja e a definitiva, entao
-  // essa troca sera de uma linha.
-  emitirBlocoMaquina(agora, ALVOS[0], vigilancia[0]);
+  for (int i = 0; i < carga.config.total; i++) {
+    emitirBlocoMaquina(agora, carga.config.maquinas[i], vigilancia[i]);
+  }
   enviarHtml("</div>");
 
   // Ocorrencias, da mais recente para a mais antiga. Vale para todas as
@@ -1235,8 +1277,13 @@ void paginaStatus() {
       const Ocorrencia& o = ocorrencia(historico, i);
       formatarDuracao(t1, sizeof(t1), agora - o.quando);
       snprintf(buf, sizeof(buf),
-               "<li><span class='t'>ha %s</span><br>%s", t1, o.texto);
+               "<li><span class='t'>ha %s</span><br>", t1);
       enviarHtml(buf);
+      // A ocorrencia carrega nome de maquina. Em buffer proprio: com todos os
+      // sinais trocados nao caberia em buf.
+      char texto[(HISTORICO_TEXTO - 1) * 6 + 1];
+      escaparHtml(texto, sizeof(texto), o.texto);
+      enviarHtml(texto);
       // Quando foi cada queda de Wi-Fi, se a linha agrupa mais de uma. Vai
       // em buffer proprio: a lista cheia nao cabe em buf.
       char quedas[QUEDAS_TEXTO];
@@ -1360,12 +1407,16 @@ void setup() {
     // motivo morreria com a RAM que o proprio reinicio apagou.
     registrar("Reiniciou: %s", rtcMotivo);
   }
-  const Alvo& primeiro = ALVOS[0];
+
+  // Antes de qualquer uso de rede ou de maquina: daqui em diante vale o que
+  // esta em carga.config.
+  carregarConfiguracao();
+
+  const Maquina& primeiro = carga.config.maquinas[0];
   Serial.print("Alvo: ");
   Serial.print(primeiro.nome);
   Serial.print("  ");
-  Serial.print(IPAddress(primeiro.ip.o[0], primeiro.ip.o[1],
-                         primeiro.ip.o[2], primeiro.ip.o[3]));
+  Serial.print(IPAddress(primeiro.ip));
   Serial.print("  ");
   imprimirMacAlvo(primeiro);
   Serial.println();
@@ -1385,11 +1436,13 @@ void setup() {
 
   // Nao gravar as credenciais na NVS. O padrao do core e persistent(true),
   // o que faz cada WiFi.begin() ter a flash como destino de escrita. Aqui
-  // isso nao serve para nada: SSID e senha ja vem compilados no firmware,
-  // via secrets.h. Desligar elimina desgaste de flash no cenario em que o
-  // roteador fica fora do ar e o dispositivo reinicia a cada ~3min10s
-  // indefinidamente (ver garantirWiFi). De quebra, deixa de existir uma
-  // segunda copia da senha fora do binario.
+  // isso nao serve para nada: SSID e senha vem da configuracao salva, que e
+  // gravada so quando muda. Desligar elimina desgaste de flash no cenario em
+  // que o roteador fica fora do ar e o dispositivo reinicia a cada ~3min10s
+  // indefinidamente (ver garantirWiFi).
+  //
+  // A senha, porem, ESTA na nvs, em texto claro: e a configuracao salva. Quem
+  // tem a placa na mao ja a lia no binario; agora le nos dois lugares.
   //
   // A ORDEM IMPORTA e nao e obvia: persistent() apenas grava uma flag
   // interna (_persistent). Quem age sobre ela e wifiLowLevelInit(), que
@@ -1426,7 +1479,7 @@ void setup() {
   // seguintes estreiam defasadas, para que N maquinas nao disputem a
   // primeira verificacao no mesmo instante.
   const unsigned long agora = millis();
-  for (int i = 0; i < N_ALVOS; i++) {
+  for (int i = 0; i < carga.config.total; i++) {
     vigilancia[i].estado            = DESCONHECIDO;
     vigilancia[i].estadoDesde       = agora;
     vigilancia[i].ultimaVerificacao = agora;
@@ -1461,7 +1514,7 @@ void setup() {
 // bloqueando por ate ~4,5 s e atende a pagina por dentro (ver
 // alvoResponde). A espera pos-WoL, que na v1.0 prendia o laco por 90 s,
 // virou agendamento.
-void verificarAlvo(const Alvo& alvo, Vigilancia& v) {
+void verificarAlvo(const Maquina& alvo, Vigilancia& v) {
   // O heap livre entra no log de cada ciclo como termometro de
   // fragmentacao, nao de vazamento.
   //
@@ -1642,9 +1695,9 @@ void loop() {
   // static_assert de REINICIO_PERIODICO_MS permite ate 40 dias. Quem
   // levar a constante para perto do teto herdaria o defeito de brinde.
   const unsigned long agora = millis();
-  for (int i = 0; i < N_ALVOS; i++) {
+  for (int i = 0; i < carga.config.total; i++) {
     if (agora - vigilancia[i].ultimaVerificacao >= vigilancia[i].intervalo) {
-      verificarAlvo(ALVOS[i], vigilancia[i]);
+      verificarAlvo(carga.config.maquinas[i], vigilancia[i]);
       break;
     }
   }
