@@ -2,11 +2,12 @@
 //
 // Os de nome "ataque_" supoem alguem que escreveu na flash E refez a soma de
 // conferencia: a soma pega acidente, quem pega ataque e a validacao.
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unity.h>
 
-#include "config.h"
+#include "configuracao.h"
 
 static Config  c;
 static uint8_t b[CONFIG_BYTES_MAX];
