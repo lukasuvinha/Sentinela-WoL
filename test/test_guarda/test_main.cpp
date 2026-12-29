@@ -205,6 +205,22 @@ void luz_acaba_em_qualquer_byte_e_nada_se_perde() {
     copiasIguaisEBoas("senha-trocada");
   }
 }
+// O pior caso: uma copia ja estava estragada quando a luz acaba. A unica boa
+// nao pode ser a primeira a ser regravada.
+void luz_acaba_com_uma_copia_ja_estragada() {
+  for (int ruim = 0; ruim < 2; ruim++) {
+    for (int corte = 0; corte < bytesDaConfig(1); corte++) {
+      mem.zerar(); preencher(fabrica, "senha-antiga"); ligar();
+      mem.dado[ruim][40] ^= 1;
+      preencher(fabrica, "senha-trocada");
+      mem.cortarEm = corte;
+      carregarConfig(mem, fabrica, r);
+      Config c; uint32_t o, im;
+      TEST_ASSERT_EQUAL_INT(CONFIG_BOA, desmontarConfig(mem.dado[1 - ruim], mem.tamanho[1 - ruim], c, o, im));
+      TEST_ASSERT_EQUAL_STRING("senha-antiga", c.senha);
+    }
+  }
+}
 void luz_acaba_na_primeira_vez() {
   for (int corte = 0; corte <= 2 * bytesDaConfig(1); corte++) {
     mem.zerar(); mem.cortarEm = corte;
@@ -313,6 +329,7 @@ int main() {
   RUN_TEST(copias_diferentes_vale_a_mais_recente);
   RUN_TEST(ordem_dando_a_volta_continua_certa);
   RUN_TEST(luz_acaba_em_qualquer_byte_e_nada_se_perde);
+  RUN_TEST(luz_acaba_com_uma_copia_ja_estragada);
   RUN_TEST(luz_acaba_na_primeira_vez);
   RUN_TEST(memoria_que_nao_abre_nao_para_a_vigia);
   RUN_TEST(memoria_cheia_ou_mentirosa_avisa_e_segue);

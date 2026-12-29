@@ -237,6 +237,25 @@ void ataque_treze_maquinas_na_memoria() {
   c.total = 0;
   TEST_ASSERT_EQUAL_INT(CFG_TOTAL, validarConfig(c));
 }
+// Aqui o tamanho e a soma combinam com a mentira. So o teto impede escrever
+// a maquina 13 alem do fim do vetor.
+void ataque_mais_maquinas_do_que_cabe_com_tamanho_coerente() {
+  static uint8_t grande[CONFIG_CABECALHO + CONFIG_REDE + 255 * CONFIG_MAQUINA + 4];
+  preencher(12);
+  const int totais[] = {13, 14, 100, 255};
+  for (int i = 0; i < 4; i++) {
+    memset(grande, 'A', sizeof(grande));
+    montarConfig(grande, sizeof(grande), c, 1, 2);
+    const int n = bytesDaConfig(totais[i]);
+    grande[5] = (uint8_t)totais[i];
+    grande[6] = (uint8_t)n;
+    grande[7] = (uint8_t)(n >> 8);
+    escrever32(grande + n - 4, crc32(grande, n - 4));
+    Config lida;
+    uint32_t o, im;
+    TEST_ASSERT_EQUAL_INT(CONFIG_ESTRAGADA, desmontarConfig(grande, n, lida, o, im));
+  }
+}
 void ataque_blocos_aleatorios_com_soma_certa() {
   srand(42);
   for (int volta = 0; volta < 200000; volta++) {
@@ -290,6 +309,7 @@ int main() {
   RUN_TEST(ataque_quantidade_mentirosa);
   RUN_TEST(ataque_texto_sem_fim);
   RUN_TEST(ataque_treze_maquinas_na_memoria);
+  RUN_TEST(ataque_mais_maquinas_do_que_cabe_com_tamanho_coerente);
   RUN_TEST(ataque_blocos_aleatorios_com_soma_certa);
   RUN_TEST(ataque_lixo_puro);
   RUN_TEST(todo_erro_tem_texto_que_cabe_no_historico);
