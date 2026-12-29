@@ -287,6 +287,25 @@ void doze_maquinas_sobrevivem_e_se_refazem() {
   TEST_ASSERT_EQUAL_MEMORY(&fabrica, &r.config, sizeof(Config));
   copiasIguaisEBoas("senha-antiga");
 }
+// Este firmware vigia uma maquina. Doze salvas so podem ter vindo de um
+// firmware posterior ou de quem escreveu na flash: nao usa e nao apaga.
+void mais_maquinas_do_que_o_firmware_vigia_nao_sao_usadas() {
+  Config doze = fabrica;
+  doze.total = 12;
+  for (int i = 1; i < 12; i++) {
+    doze.maquinas[i] = doze.maquinas[0];
+    snprintf(doze.maquinas[i].nome, sizeof(doze.maquinas[i].nome), "maquina-%d", i);
+    doze.maquinas[i].ip[3]  = (uint8_t)(100 + i);
+    doze.maquinas[i].mac[5] = (uint8_t)(1 + i);
+  }
+  const uint32_t im = impressaoDaConfig(fabrica);
+  for (int i = 0; i < 2; i++) mem.tamanho[i] = montarConfig(mem.dado[i], 1024, doze, 9, im);
+  carregarConfig(mem, fabrica, r, 1);
+  TEST_ASSERT_EQUAL_INT(1, r.config.total);
+  TEST_ASSERT_EQUAL_INT(ORIGEM_COMPILADA, r.origem);
+  TEST_ASSERT_EQUAL_INT(AVISO_MAIS_NOVA, r.avisos);
+  TEST_ASSERT_EQUAL_INT(0, mem.gravacoes);
+}
 void configuracao_maior_que_o_buffer_conta_como_mais_nova() {
   ligar(); mem.tamanho[0] = mem.tamanho[1] = 1000;
   ligar();
@@ -372,6 +391,7 @@ int main() {
   RUN_TEST(firmware_antigo_nao_apaga_configuracao_mais_nova);
   RUN_TEST(mais_nova_junto_de_estragada_tambem_nao_e_apagada);
   RUN_TEST(doze_maquinas_sobrevivem_e_se_refazem);
+  RUN_TEST(mais_maquinas_do_que_o_firmware_vigia_nao_sao_usadas);
   RUN_TEST(configuracao_maior_que_o_buffer_conta_como_mais_nova);
   RUN_TEST(secrets_novo_ruim_mantem_a_salva);
   RUN_TEST(secrets_ruim_sem_nada_salvo_usa_como_hoje);
