@@ -97,7 +97,9 @@ inline bool gravarConferindo(MemoriaConfig& mem, int copia, const uint8_t* b, in
   return mem.ler(copia, lido, sizeof(lido)) == n && memcmp(lido, b, n) == 0;
 }
 
-inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r) {
+// limite: quantas maquinas ESTE firmware sabe vigiar.
+inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r,
+                           int limite = MAQUINAS_MAX) {
   r.config = compilada;
   r.origem = ORIGEM_COMPILADA;
   r.avisos = 0;
@@ -127,6 +129,9 @@ inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r
       case CONFIG_ESTRAGADA: estragadas++; break;
       case CONFIG_MAIS_NOVA: maisNova = true; break;
       case CONFIG_BOA:
+        // Valida, mas de um firmware que vigia mais maquinas que este. Mesmo
+        // tratamento de um formato mais novo: nao usa e nao apaga.
+        if (lida.total > limite) { maisNova = true; break; }
         tamanho[i] = n;
         soma[i]    = ler32(b + n - 4);
         // Pela diferenca, e nao por ">": assim continua certo quando a ordem

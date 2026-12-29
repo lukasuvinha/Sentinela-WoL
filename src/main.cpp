@@ -297,6 +297,19 @@ static_assert(!vazia(SECRET_WIFI_PASSWORD),
 static_assert(comprimento(SECRET_WIFI_PASSWORD) <= 64,
               "SECRET_WIFI_PASSWORD passa de 64 caracteres em src/secrets.h. O Wi-Fi nao aceita senha maior.");
 
+// As mesmas regras de validarConfig(), aqui na compilacao. Sem elas um
+// secrets.h errado viraria firmware, a placa o recusaria e seguiria com a
+// configuracao antiga, e o aviso so apareceria depois de gravar.
+constexpr bool soHexadecimal(const char* s) {
+  return *s == '\0' || (((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f')
+                         || (*s >= 'A' && *s <= 'F')) && soHexadecimal(s + 1));
+}
+// Vazia (rede aberta) passa: quem cobra senha e a trava de cima.
+static_assert(vazia(SECRET_WIFI_PASSWORD) || comprimento(SECRET_WIFI_PASSWORD) >= 8,
+              "SECRET_WIFI_PASSWORD tem menos de 8 caracteres em src/secrets.h. O Wi-Fi nao aceita senha menor.");
+static_assert(comprimento(SECRET_WIFI_PASSWORD) != 64 || soHexadecimal(SECRET_WIFI_PASSWORD),
+              "SECRET_WIFI_PASSWORD com 64 caracteres so pode ser a chave em hexadecimal. Senha comum vai ate 63.");
+
 
 // ---- Teto do nome, e a conta que o produz ----------------------------
 // O nome desemboca no buffer mais apertado do projeto: cada entrada do
@@ -549,11 +562,49 @@ static_assert(!mesmoVetor(ESP32_CONFERENCIA, ESP32_EXEMPLO, 4),
 static_assert(!mesmoVetor(GATEWAY_CONFERENCIA, GATEWAY_EXEMPLO, 4),
               "SECRET_GATEWAY_IP ainda e o exemplo. Troque em src/secrets.h pelo IP do seu roteador.");
 
-// A mascara e a UNICA sem trava de valor, de proposito. 255.255.255.0 e a
+// Enderecos que nenhum aparelho pode ter. Espelham validarConfig().
+constexpr bool primeiroOctetoBom(int o) {
+  return o != 0 && o != 127 && o < 224;
+}
+constexpr bool algumIpImpossivel(int i) {
+  return i != N_ALVOS && (!primeiroOctetoBom(ALVOS[i].ip.o[0]) || algumIpImpossivel(i + 1));
+}
+constexpr bool ehDaPlaca(const Ipv4& ip, int k) {
+  return k == 4 || (ip.o[k] == ESP32_CONFERENCIA[k] && ehDaPlaca(ip, k + 1));
+}
+constexpr bool algumIpDaPlaca(int i) {
+  return i != N_ALVOS && (ehDaPlaca(ALVOS[i].ip, 0) || algumIpDaPlaca(i + 1));
+}
+constexpr bool macZerado(const Mac& m, int k) {
+  return k == 6 || (m.b[k] == 0 && macZerado(m, k + 1));
+}
+constexpr bool algumMacImpossivel(int i) {
+  return i != N_ALVOS && ((ALVOS[i].mac.b[0] & 1) != 0 || macZerado(ALVOS[i].mac, 0)
+                          || algumMacImpossivel(i + 1));
+}
+constexpr uint32_t MASCARA_INVERTIDA =
+    ~(((uint32_t)MASCARA_CONFERENCIA[0] << 24) | ((uint32_t)MASCARA_CONFERENCIA[1] << 16)
+      | ((uint32_t)MASCARA_CONFERENCIA[2] << 8) | (uint32_t)MASCARA_CONFERENCIA[3]);
+
+static_assert(!algumIpImpossivel(0),
+              "Um IP em SECRET_ALVOS nao pode ser de uma maquina: comeca com 0, 127 ou 224 em diante. Confira em src/secrets.h.");
+static_assert(!algumIpDaPlaca(0),
+              "Um IP em SECRET_ALVOS e o do proprio ESP32. Ele responderia sempre, e a queda da maquina nunca seria vista.");
+static_assert(!algumMacImpossivel(0),
+              "Um MAC em SECRET_ALVOS e zerado, de grupo ou de broadcast. Use em src/secrets.h o da placa de rede da maquina.");
+static_assert(primeiroOctetoBom(ESP32_CONFERENCIA[0]),
+              "SECRET_ESP32_IP nao serve para um aparelho: comeca com 0, 127 ou 224 em diante. Confira em src/secrets.h.");
+static_assert(primeiroOctetoBom(GATEWAY_CONFERENCIA[0]),
+              "SECRET_GATEWAY_IP nao serve para um roteador: comeca com 0, 127 ou 224 em diante. Confira em src/secrets.h.");
+static_assert(MASCARA_INVERTIDA != 0xFFFFFFFFu && MASCARA_INVERTIDA >= 3
+                  && (MASCARA_INVERTIDA & (MASCARA_INVERTIDA + 1)) == 0,
+              "SECRET_MASCARA_REDE nao e uma mascara valida em src/secrets.h. O comum em casa e 255, 255, 255, 0.");
+
+// A mascara nao tem trava contra o EXEMPLO, de proposito. 255.255.255.0 e a
 // mascara legitima da grande maioria das redes domesticas: rejeitar o
 // valor de exemplo daria falso positivo em quase toda instalacao real, e
 // obrigaria a inventar um valor "nao-exemplo" que provavelmente estaria
-// errado. So a quantidade de octetos e conferida.
+// errado. So a quantidade de octetos e o formato sao conferidos.
 
 // Distingue a PRIMEIRA conexao de uma reconexao. Sem isso o boot
 // anunciava "Wi-Fi desconectado" e gravava "Wi-Fi caiu" no historico,
@@ -673,7 +724,7 @@ void carregarConfiguracao() {
   Config compilada;
   configuracaoCompilada(compilada);
   MemoriaNvs memoria;
-  carregarConfig(memoria, compilada, carga);
+  carregarConfig(memoria, compilada, carga, N_ALVOS);
 
   Serial.print("Configuracao: ");
   Serial.println(textoOrigem(carga.origem));
