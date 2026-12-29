@@ -77,6 +77,9 @@ Versionado (vai para o GitHub):
 ```
 sentinela-wol/
 ├── README.md                 # este arquivo
+├── LICENSE                  # GPL-3.0, texto oficial
+├── CLA.md                   # acordo de quem contribui
+├── CONTRIBUTING.md          # como contribuir
 ├── .gitignore                # protege credenciais e artefatos de build
 ├── platformio.ini            # env esp32dev, platform fixado em 7.1.1
 ├── src/
@@ -1503,3 +1506,25 @@ recuperação escolhido.
   `WIFI_MODE_NULL` o core lê o MAC direto do efuse em vez de perguntar ao
   driver. Conferido no fonte do core, e é o que permite a linha
   `MAC do ESP32:` sair no bloco de boot, antes da rede existir.
+
+---
+
+## Licença
+
+O Sentinela é software livre, distribuído sob a **GNU General Public
+License, versão 3.0** (`GPL-3.0-only`). O texto completo está em
+[LICENSE](LICENSE).
+
+Em resumo: você pode usar, estudar, mudar e redistribuir. Quem distribui o
+programa, com ou sem mudanças, precisa entregar também o código-fonte, sob
+a mesma licença. Isso inclui vender uma placa com ele gravado. Não há
+garantia.
+
+**Se uma parte web um dia rodar num servidor fora do ESP32**, essa parte
+passa a usar a AGPL-3.0, que exige oferecer o código-fonte também a quem usa
+o programa pela rede. Hoje essa parte não existe: tudo roda na placa e está
+sob a GPL-3.0.
+
+Para contribuir, leia o [CONTRIBUTING.md](CONTRIBUTING.md) e o acordo de
+contribuição em [CLA.md](CLA.md). O texto do CLA é a exceção à GPL: foi
+adaptado de um modelo sob a licença Creative Commons Attribution 3.0.
