@@ -149,6 +149,41 @@ void tudo_vale_na_virada_do_relogio() {
   t += 1;     espera(PINGAR, 0);
 }
 
+// ---- achados da verificacao da fase 2 ----
+void pausar_no_meio_do_ping_nao_acorda() {
+  // O ping atende a pagina por dentro: a pausa pode chegar antes do resultado.
+  montar(2);
+  pinga(0, PING_RESPONDEU); pinga(1, PING_RESPONDEU);
+  t += 300000; espera(PINGAR, 0);
+  pausar(v, 0, t); t += 3400;
+  TEST_ASSERT_EQUAL_INT(CAIU, pinga(0, PING_SEM_RESPOSTA));
+  for (uint32_t fim = t + PAUSA_MS - 3400; t < fim - 1000; t += 1000) {
+    const Passo p = passo();
+    if (p.acao != NADA) { TEST_ASSERT_EQUAL_INT(1, p.maquina); pinga(1, PING_RESPONDEU); }
+  }
+  // Acabou a pausa: volta a ser checada, e ai sim acordada.
+  t += 1000; espera(PAUSA_ACABOU, 0);
+  espera(PINGAR, 0);
+  pinga(0, PING_SEM_RESPOSTA); espera(ACORDAR, 0);
+}
+void falha_local_segura_os_pings_de_todas() {
+  montar(12);
+  uint32_t inicio = t; int falhas = 0;
+  for (;; t += 50) {
+    const Passo p = passo();
+    if (p.acao != PINGAR) continue;
+    falhas++;
+    if (pinga(p.maquina, PING_FALHA_LOCAL) == HORA_DE_REINICIAR) break;
+  }
+  TEST_ASSERT_EQUAL_INT(3, falhas);
+  TEST_ASSERT_EQUAL_UINT32(20000, t - inicio);     // como com uma maquina
+}
+void falha_local_nao_segura_quem_espera_o_pacote() {
+  montar(2);
+  pinga(0, PING_SEM_RESPOSTA); pinga(1, PING_FALHA_LOCAL);
+  espera(ACORDAR, 0);
+}
+
 // ---- falha local ----
 void falha_local_nao_mexe_na_maquina() {
   pinga(0, PING_RESPONDEU);
@@ -306,6 +341,9 @@ int main() {
   RUN_TEST(fila_de_acordar_nao_segura_os_pings);
   RUN_TEST(a_mais_atrasada_vem_primeiro);
   RUN_TEST(tudo_vale_na_virada_do_relogio);
+  RUN_TEST(pausar_no_meio_do_ping_nao_acorda);
+  RUN_TEST(falha_local_segura_os_pings_de_todas);
+  RUN_TEST(falha_local_nao_segura_quem_espera_o_pacote);
   RUN_TEST(falha_local_nao_mexe_na_maquina);
   RUN_TEST(so_tres_falhas_seguidas_reiniciam);
   RUN_TEST(pausada_nao_e_checada_nem_acordada_e_volta_sozinha);
