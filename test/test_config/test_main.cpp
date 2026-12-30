@@ -20,6 +20,7 @@ static void maquina(int i, const char* nome) {
   memcpy(m.ip, ip, 4);
   memcpy(m.mac, mac, 6);
   m.bootSegundos = (uint16_t)(90 + i);
+  m.intervaloSegundos = (uint16_t)(300 + i);
 }
 
 static void preencher(int total) {
@@ -74,6 +75,7 @@ static void idaEVolta(int total) {
     TEST_ASSERT_EQUAL_MEMORY(c.maquinas[i].ip, lida.maquinas[i].ip, 4);
     TEST_ASSERT_EQUAL_MEMORY(c.maquinas[i].mac, lida.maquinas[i].mac, 6);
     TEST_ASSERT_EQUAL_UINT16(c.maquinas[i].bootSegundos, lida.maquinas[i].bootSegundos);
+    TEST_ASSERT_EQUAL_UINT16(c.maquinas[i].intervaloSegundos, lida.maquinas[i].intervaloSegundos);
   }
 }
 void ida_e_volta_com_uma_e_com_doze() { idaEVolta(1); idaEVolta(12); }
@@ -159,6 +161,68 @@ void repetidos_sao_recusados() {
   TEST_ASSERT_EQUAL_INT(CFG_REPETIDA, validarConfig(c));
   preencher(3); memcpy(c.maquinas[2].mac, c.maquinas[1].mac, 6);
   TEST_ASSERT_EQUAL_INT(CFG_REPETIDA, validarConfig(c));
+}
+
+// ---- cota de checagens ----
+static ErroConfig comIntervalos(int total, int segundos) {
+  preencher(total);
+  for (int i = 0; i < total; i++) c.maquinas[i].intervaloSegundos = (uint16_t)segundos;
+  return validarConfig(c);
+}
+void cota_no_limite_exato_e_com_uma_a_mais() {
+  const int casos[][2] = {{10, 1}, {20, 2}, {30, 3}, {45, 4}, {60, 6}, {90, 9}, {120, 12}, {300, 12}, {3600, 12}};
+  for (int i = 0; i < 9; i++) {
+    const int seg = casos[i][0], cabem = casos[i][1];
+    TEST_ASSERT_EQUAL_INT(CFG_OK, comIntervalos(cabem, seg));
+    if (cabem < 12) TEST_ASSERT_EQUAL_INT(CFG_COTA, comIntervalos(cabem + 1, seg));
+  }
+  preencher(12); c.total = 13;
+  TEST_ASSERT_EQUAL_INT(CFG_TOTAL, validarConfig(c));
+}
+void cota_com_intervalos_misturados() {
+  preencher(7);                                    // 1/2 + 6 x 1/12 = 1
+  for (int i = 0; i < 7; i++) c.maquinas[i].intervaloSegundos = i == 0 ? 20 : 120;
+  TEST_ASSERT_EQUAL_INT(CFG_OK, validarConfig(c));
+  c.maquinas[6].intervaloSegundos = 119;
+  TEST_ASSERT_EQUAL_INT(CFG_COTA, validarConfig(c));
+  comIntervalos(12, 120);                          // nenhuma pode baixar
+  c.maquinas[3].intervaloSegundos = 60;
+  TEST_ASSERT_EQUAL_INT(CFG_COTA, validarConfig(c));
+  c.maquinas[3].intervaloSegundos = 119;
+  TEST_ASSERT_EQUAL_INT(CFG_COTA, validarConfig(c));
+}
+// 1/3 + 1/3 + 1/3 e os vizinhos: em ponto flutuante a soma erra para os dois
+// lados. Aqui o excesso e de menos de uma parte em um milhao.
+void cota_nao_arredonda() {
+  preencher(3);
+  const uint16_t passa[3] = {15, 40, 120}, nao[3] = {15, 31, 930};   // 2/3+1/4+1/12 = 1
+  for (int i = 0; i < 3; i++) c.maquinas[i].intervaloSegundos = passa[i];
+  TEST_ASSERT_EQUAL_INT(CFG_OK, validarConfig(c));
+  for (int i = 0; i < 3; i++) c.maquinas[i].intervaloSegundos = nao[i];   // 2/3+10/31+1/93 = 1
+  TEST_ASSERT_EQUAL_INT(CFG_OK, validarConfig(c));
+  c.maquinas[2].intervaloSegundos = 929;
+  TEST_ASSERT_EQUAL_INT(CFG_COTA, validarConfig(c));
+}
+void ataque_intervalo_impossivel() {
+  const uint16_t ruins[] = {0, 1, 9, 3601, 65535};   // 65535 = "-1" em 16 bits
+  for (int i = 0; i < 5; i++) {
+    preencher(1); c.maquinas[0].intervaloSegundos = ruins[i];
+    TEST_ASSERT_EQUAL_INT(CFG_INTERVALO, validarConfig(c));
+    const int n = montarConfig(b, sizeof(b), c, 1, 2);   // soma certa
+    TEST_ASSERT_EQUAL_INT(CONFIG_ESTRAGADA, ler(n));
+  }
+}
+// O formato que esta na placa hoje, gravado pela fase 1.
+void versao_1_e_lida_com_o_intervalo_padrao() {
+  preencher(3);
+  const int n = montarConfig(b, sizeof(b), c, 7, 9, 1);
+  TEST_ASSERT_EQUAL_INT(16 + 110 + 3 * 31 + 4, n);
+  TEST_ASSERT_EQUAL_INT(1, b[4]);
+  Config lida;
+  TEST_ASSERT_EQUAL_INT(CONFIG_BOA, ler(n, &lida));
+  TEST_ASSERT_EQUAL_STRING(c.maquinas[2].nome, lida.maquinas[2].nome);
+  TEST_ASSERT_EQUAL_UINT16(c.maquinas[2].bootSegundos, lida.maquinas[2].bootSegundos);
+  for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL_UINT16(300, lida.maquinas[i].intervaloSegundos);
 }
 
 // ---- estragada por acidente ----
@@ -283,7 +347,7 @@ void ataque_lixo_puro() {
   }
 }
 void todo_erro_tem_texto_que_cabe_no_historico() {
-  for (int e = CFG_OK; e <= CFG_REPETIDA; e++) {
+  for (int e = CFG_OK; e <= CFG_COTA; e++) {
     const char* t = textoErro((ErroConfig)e);
     TEST_ASSERT_NOT_NULL(t);
     TEST_ASSERT_TRUE(strlen(t) > 0 && strlen(t) <= 30);
@@ -300,6 +364,11 @@ int main() {
   RUN_TEST(mac_impossivel_e_recusado);
   RUN_TEST(maquina_invalida_e_recusada);
   RUN_TEST(repetidos_sao_recusados);
+  RUN_TEST(cota_no_limite_exato_e_com_uma_a_mais);
+  RUN_TEST(cota_com_intervalos_misturados);
+  RUN_TEST(cota_nao_arredonda);
+  RUN_TEST(ataque_intervalo_impossivel);
+  RUN_TEST(versao_1_e_lida_com_o_intervalo_padrao);
   RUN_TEST(qualquer_bit_trocado_e_percebido);
   RUN_TEST(qualquer_corte_e_percebido);
   RUN_TEST(flash_apagada_ou_zerada_e_estragada);

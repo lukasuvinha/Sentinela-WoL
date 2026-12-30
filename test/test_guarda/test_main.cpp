@@ -67,6 +67,7 @@ static void preencher(Config& c, const char* senha) {
   const uint8_t mip[4] = {192, 0, 2, 100}, mac[6] = {2, 0, 0, 0, 0, 1};
   memcpy(c.maquinas[0].ip, mip, 4); memcpy(c.maquinas[0].mac, mac, 6);
   c.maquinas[0].bootSegundos = 90;
+  c.maquinas[0].intervaloSegundos = 300;
 }
 
 static void ligar() {
@@ -131,6 +132,58 @@ void editada_na_placa_nao_e_desfeita_pelo_mesmo_firmware() {
   TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
   TEST_ASSERT_EQUAL_STRING("renomeada", r.config.maquinas[0].nome);
   TEST_ASSERT_EQUAL_INT(0, mem.gravacoes);
+}
+
+// ---- vinda da fase 1 ----
+static void gravarComoFase1(const Config& cfg, const Config& importada) {
+  for (int i = 0; i < 2; i++) mem.tamanho[i] = montarConfig(mem.dado[i], 1024, cfg, 4, impressaoDaConfig(importada, 1), 1);
+}
+void configuracao_da_fase_1_e_convertida() {
+  gravarComoFase1(fabrica, fabrica);
+  ligar();
+  TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
+  TEST_ASSERT_EQUAL_INT(0, r.avisos);
+  TEST_ASSERT_EQUAL_MEMORY(&fabrica, &r.config, sizeof(Config));
+  TEST_ASSERT_EQUAL_INT(2, mem.dado[0][4]);
+  copiasIguaisEBoas("senha-antiga");
+  ligar();
+  TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
+  TEST_ASSERT_EQUAL_INT(0, mem.gravacoes);
+}
+void conversao_nao_perde_o_que_foi_editado_na_placa() {
+  Config editada = fabrica; strcpy(editada.maquinas[0].nome, "renomeada");
+  gravarComoFase1(editada, fabrica);
+  ligar(); TEST_ASSERT_EQUAL_STRING("renomeada", r.config.maquinas[0].nome);
+  ligar(); TEST_ASSERT_EQUAL_STRING("renomeada", r.config.maquinas[0].nome);
+  TEST_ASSERT_EQUAL_INT(0, r.avisos);
+}
+void intervalo_novo_no_secrets_vale_ja_na_conversao() {
+  gravarComoFase1(fabrica, fabrica);
+  fabrica.maquinas[0].intervaloSegundos = 60;
+  ligar();
+  TEST_ASSERT_EQUAL_INT(ORIGEM_REIMPORTADA, r.origem);
+  TEST_ASSERT_EQUAL_UINT16(60, r.config.maquinas[0].intervaloSegundos);
+}
+void luz_acaba_durante_a_conversao() {
+  for (int corte = 0; corte <= 2 * bytesDaConfig(1); corte++) {
+    mem.zerar(); gravarComoFase1(fabrica, fabrica);
+    mem.cortarEm = corte; carregarConfig(mem, fabrica, r);
+    ligar(); emUso("senha-antiga"); copiasIguaisEBoas("senha-antiga");
+    TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
+  }
+}
+// LIM-06: passou da cota, nada muda.
+void secrets_acima_da_cota_mantem_a_salva() {
+  ligar();
+  uint8_t antes[2][1024]; memcpy(antes, mem.dado, sizeof(antes));
+  fabrica.maquinas[1] = fabrica.maquinas[0]; fabrica.total = 2;
+  strcpy(fabrica.maquinas[1].nome, "outra"); fabrica.maquinas[1].ip[3]++; fabrica.maquinas[1].mac[5]++;
+  fabrica.maquinas[0].intervaloSegundos = 10;
+  ligar();
+  TEST_ASSERT_EQUAL_INT(ORIGEM_PLACA, r.origem);
+  TEST_ASSERT_EQUAL_INT(CFG_COTA, r.erro);
+  TEST_ASSERT_EQUAL_INT(1, r.config.total);
+  TEST_ASSERT_EQUAL_MEMORY(antes, mem.dado, sizeof(antes));
 }
 
 // ---- estrago ----
@@ -364,7 +417,7 @@ void nenhum_texto_mostra_a_senha() {
     TEST_ASSERT_TRUE(strlen(t) > 0 && strlen(t) <= 55);   // cabe no historico
     TEST_ASSERT_NULL(strstr(t, "CANARIO"));
   }
-  for (int e = CFG_OK; e <= CFG_REPETIDA; e++) {
+  for (int e = CFG_OK; e <= CFG_COTA; e++) {
     r.erro = (ErroConfig)e;
     textoAviso(t, sizeof(t), r, AVISO_SECRETS_RUIM);
     TEST_ASSERT_TRUE_MESSAGE(strlen(t) <= 55, t);
@@ -377,6 +430,11 @@ int main() {
   RUN_TEST(reiniciar_le_da_placa_sem_gravar);
   RUN_TEST(secrets_mudado_e_importado_uma_vez);
   RUN_TEST(editada_na_placa_nao_e_desfeita_pelo_mesmo_firmware);
+  RUN_TEST(configuracao_da_fase_1_e_convertida);
+  RUN_TEST(conversao_nao_perde_o_que_foi_editado_na_placa);
+  RUN_TEST(intervalo_novo_no_secrets_vale_ja_na_conversao);
+  RUN_TEST(luz_acaba_durante_a_conversao);
+  RUN_TEST(secrets_acima_da_cota_mantem_a_salva);
   RUN_TEST(uma_copia_estragada_e_refeita);
   RUN_TEST(copia_que_sumiu_ou_nao_le_e_refeita);
   RUN_TEST(as_duas_estragadas_a_placa_segue_com_a_compilada);
