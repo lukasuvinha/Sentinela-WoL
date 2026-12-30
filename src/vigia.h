@@ -52,6 +52,7 @@ struct Vigia {
   uint32_t    ultimoWol;
   int         ultimaAcordada;
   int         falhasLocais;       // seguidas, da placa e nao de uma maquina
+  uint32_t    falhaEm;            // a ultima delas
 };
 
 enum Acao { NADA, PINGAR, ACORDAR, PAUSA_ACABOU };
@@ -121,6 +122,10 @@ inline Passo proximoPasso(Vigia& v, uint32_t agora) {
     p.acao = NADA;
   }
 
+  // O defeito e da placa: checar a proxima maquina agora falharia igual, e as
+  // tres falhas que reiniciam se gastariam em menos de um segundo.
+  if (v.falhasLocais > 0 && agora - v.falhaEm < REPETIR_FALHA_LOCAL_MS) return p;
+
   // A MAIS ATRASADA, e nao a primeira da lista. Atendendo a primeira, em
   // sobrecarga as ultimas nunca eram checadas, sem aviso nenhum.
   for (int i = 0; i < v.total; i++) {
@@ -141,6 +146,7 @@ inline Evento aoPingar(Vigia& v, int i, const Maquina& maquina, ResultadoPing r,
   // Uma falha isolada se resolve sozinha; tres seguidas, so reiniciando.
   if (r == PING_FALHA_LOCAL) {
     agendar(x, agora, REPETIR_FALHA_LOCAL_MS);
+    v.falhaEm = agora;
     return ++v.falhasLocais >= FALHAS_LOCAIS_MAX ? HORA_DE_REINICIAR : FALHA_LOCAL;
   }
   v.falhasLocais = 0;
@@ -157,7 +163,8 @@ inline Evento aoPingar(Vigia& v, int i, const Maquina& maquina, ResultadoPing r,
   }
 
   x.estado      = OFFLINE;
-  x.querAcordar = true;
+  // O ping atende a pagina enquanto espera, e a pausa pode ter chegado ai.
+  x.querAcordar = !x.pausada;
   x.querDesde   = agora;
   if (antes == OFFLINE) return CONTINUA_FORA;
   x.estadoDesde = agora;

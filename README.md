@@ -35,7 +35,8 @@ os exemplos deste README usam esse caso.
         │                     repete indefinidamente ate ligar. A
         │                     partir da 4a tentativa, a cada 5 min.
         │
-        └── falhou aqui dentro ──> avisa na serial e REINICIA
+        └── falhou aqui dentro ──> avisa e repete em 10 s; na 3a
+                                   seguida, REINICIA
                                    (nao e diagnostico do alvo)
 ```
 
@@ -207,7 +208,7 @@ acontece no uso.
 #### Várias máquinas, e de quanto em quanto tempo
 
 A lista aceita até **12 máquinas**, uma por linha. O quinto campo, opcional,
-é o intervalo de checagem em segundos, de 10 a 3600. Sem ele, valem 5 min:
+é o intervalo de checagem em segundos, de 10 a 3600. Sem ele, ou com 0, valem 5 min:
 
 ```c
 #define SECRET_ALVOS { \
@@ -435,7 +436,7 @@ fica igual.
 | Bloco | Campo | O que é |
 |---|---|---|
 | Máquina | Nome | Vem do campo **nome** da entrada em `SECRET_ALVOS`. Em cor neutra, e não junto do estado: pintar o nome de verde faria parecer que ele faz parte do estado. |
-| Máquina | Estado e "há ..." | `ONLINE`, `OFFLINE` ou `verificando`, colorido, e há quanto tempo está assim. Conta desde a última **transição**, não desde o boot. |
+| Máquina | Estado e "há ..." | `ONLINE`, `OFFLINE`, `verificando` ou `PAUSADA`, colorido, e há quanto tempo está assim. Conta desde a última **transição**, não desde o boot. |
 | Máquina | IP&nbsp;/&nbsp;MAC | Os da configuração em uso. Serve para conferir na hora se o firmware gravado é o que se pensa que é. |
 | Máquina | Última verificação | Há quanto tempo foi o último ping. |
 | Máquina | Próxima&nbsp;em | Quanto falta para a próxima. Mostra `agora` quando o ciclo já deveria ter acontecido — o aparelho está no meio de uma checagem. `na fila para acordar` quando ela espera os 12 s de outra. |
@@ -746,11 +747,12 @@ buraco justamente no que mais importa: os eventos que **disparam** um
 reinício eram os únicos que nunca chegavam a aparecer na página, porque o
 próprio reinício que eles anunciavam os destruía.
 
-Duas coisas foram para a **RTC RAM**, uma região pequena que o reset por
+Três coisas foram para a **RTC RAM**, uma região pequena que o reset por
 software não zera:
 
 - quantos reinícios já houve;
-- o motivo do último, em texto.
+- o motivo do último, em texto;
+- quanto falta da pausa de cada máquina.
 
 No boot o firmware lê as duas, imprime na serial e **reinjeta o motivo no
 histórico**, como uma ocorrência `Reiniciou: <motivo>`. É por isso que a
@@ -994,7 +996,7 @@ Algumas placas exigem segurar o botão **BOOT** durante o início do
 upload (quando aparece `Connecting....`), soltando depois.
 
 Referência de tamanho de um build limpo (esp32dev, 4 MB flash):
-RAM 17,2% (56.424 B), Flash 50,7% (797.541 B, do espaço de 1,5 MB).
+RAM 17,2% (56.424 B), Flash 50,7% (797.561 B, do espaço de 1,5 MB).
 
 <!-- Estes dois numeros sao MEDIDOS, nao mantidos a mao: saem do
      "pio run" e mudam a cada alteracao que mexa no tamanho do binario.
@@ -1059,7 +1061,8 @@ encerrada: lendo o `ping_sock.c` do ESP-IDF, o `esp_ping_delete_session()`
 não libera nada na hora — só marca a sessão para encerrar. Quem libera é
 a tarefa interna do ping, que espera com prazo de 1 segundo e, ao ver a
 marca, sai devolvendo a memória, o buffer do pacote ICMP, o socket e a si
-mesma. No menor intervalo permitido, 10 s, ainda sobram 10 para 1.
+mesma. Com várias máquinas, por até ~1 s podem existir duas sessões: a que
+está saindo e a seguinte.
 
 A partir daí repete `continua online` no intervalo de cada máquina. Com o alvo
 desligado:
@@ -1434,7 +1437,7 @@ ip link    # no alvo, conferir qual MAC pertence a qual interface
 O firmware imprime o heap livre a cada ciclo. Não há suspeita de
 vazamento em aberto: o `esp_ping` devolve toda a memória da sessão em até
 ~1 s depois do `delete`, confirmado lendo o `ping_sock.c` do ESP-IDF, e o
-firmware só volta a criar sessão 5 minutos depois.
+firmware cria uma sessão por vez, uma por checagem.
 
 O número fica no log como termômetro barato. Anotar o valor do primeiro
 ciclo e comparar depois de umas horas: espera-se oscilação em torno de um
@@ -1511,8 +1514,8 @@ recuperação escolhido.
 - **Sem OTA.** Cada mudança exige cabo USB.
 - **Nada é gravado em disco.** Existe a página de status e existe o
   histórico de ocorrências, mas os dois vivem em RAM: o reinício os
-  apaga, e o reinício de higiene acontece a cada 24 h no padrão. A única exceção é
-  o contador de reinícios e o motivo do último, que ficam em RTC RAM e
+  apaga, e o reinício de higiene acontece a cada 24 h no padrão. As exceções são
+  o contador de reinícios, o motivo do último e as pausas, que ficam em RTC RAM e
   sobrevivem ao reset por software — mas não a queda de energia. Não há
   flash, cartão SD nem envio para fora: histórico de semanas não existe,
   e não há como reconstruir depois.
@@ -1563,8 +1566,9 @@ recuperação escolhido.
   o `ping_sock.c` do ESP-IDF, esse `delete` não libera nada na hora: só
   marca a sessão para encerrar. Quem libera é a tarefa interna do ping,
   que espera com prazo de 1 segundo e, ao ver a marca, sai devolvendo a
-  memória, o buffer do pacote ICMP, o socket e a si mesma. Com 5 minutos
-  até a próxima verificação, a margem é de 300 para 1 — não vaza.
+  memória, o buffer do pacote ICMP, o socket e a si mesma. Com várias
+  máquinas, a sessão seguinte pode nascer antes disso: por até ~1 s existem
+  duas, e a antiga já está de saída — não vaza.
 - O socket UDP é fechado (`udp.stop()`) antes de cada reconexão de Wi-Fi.
   O `WiFiUDP` reaproveita o mesmo socket para sempre depois de criado
   (`beginPacket()` retorna cedo se `udp_server != -1`), então sem isso o
@@ -1587,8 +1591,8 @@ recuperação escolhido.
   repositório [espressif/esp-idf](https://github.com/espressif/esp-idf))
   e foi lido. O `esp_ping_delete_session()` apenas marca a sessão; quem
   devolve memória, buffer do pacote ICMP, socket e a própria task e a
-  tarefa interna do ping, em até ~1 s. Contra 5 min até a verificação
-  seguinte, a margem é de 300 para 1. A mesma leitura confirmou que os
+  tarefa interna do ping, em até ~1 s. Com várias máquinas, por
+  até ~1 s podem existir duas sessões. A mesma leitura confirmou que os
   callbacks não definidos (`on_ping_success`, `on_ping_timeout`) passam
   por checagem de ponteiro nulo antes da chamada indireta — o que antes
   só se sabia por desmontagem do `.obj` do toolchain.
