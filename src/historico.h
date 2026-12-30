@@ -31,7 +31,11 @@
 // Entram aqui apenas OCORRENCIAS, nunca o tique de rotina. Com o
 // "continua online" de cada ciclo, as 20 posicoes se esgotariam em 100
 // minutos e o historico nao serviria para nada.
-const int HISTORICO_TAMANHO = 20;
+//
+// Sao 20 para uma maquina e mais 4 por maquina extra; com 12, 64. O espaco e
+// reservado inteiro desde o inicio, e a pagina mostra so a parte que cabe ao
+// numero de maquinas: uma lista de 64 linhas para uma maquina so atrapalha.
+const int HISTORICO_TAMANHO = 64;
 const int HISTORICO_TEXTO   = 56;
 
 // Quantos instantes de queda cada linha de Wi-Fi guarda. Passando disso o
@@ -53,7 +57,7 @@ struct Ocorrencia {
   //
   // Os instantes moram em cada posicao, e nao num vetor unico, porque pode
   // haver mais de uma sequencia no historico ao mesmo tempo - basta uma
-  // ocorrencia de maquina entre elas. Custa ~1,8 KB de RAM fixa.
+  // ocorrencia de maquina entre elas. Custa ~5,9 KB de RAM fixa.
   uint32_t quedas;
   uint32_t piorVoltaSeg;
   bool     semRede;                          // caiu e ainda nao voltou
@@ -69,6 +73,12 @@ struct Historico {
 // i = 0 e a ocorrencia mais recente. Quem chama garante i < h.total.
 inline Ocorrencia& ocorrencia(Historico& h, int i) {
   return h.itens[(h.proximo - 1 - i + HISTORICO_TAMANHO * 2) % HISTORICO_TAMANHO];
+}
+
+inline int ocorrenciasVisiveis(const Historico& h, int maquinas) {
+  int n = 20 + (maquinas > 1 ? (maquinas - 1) * 4 : 0);
+  if (n > HISTORICO_TAMANHO) n = HISTORICO_TAMANHO;
+  return h.total < n ? h.total : n;
 }
 
 // Reserva a proxima posicao, por cima da mais antiga quando esta cheio.

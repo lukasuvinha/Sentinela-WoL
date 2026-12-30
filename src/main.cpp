@@ -26,6 +26,7 @@
 #include "secrets.h"     // credenciais reais - fica fora do git
 #include "historico.h"   // historico de ocorrencias; testado no PC
 #include "html.h"        // nome de maquina nao vira codigo na pagina
+#include "vigia.h"       // quem checar e quem acordar; testado no PC
 #include "configuracao_nvs.h"   // configuracao salva na placa; testada no PC
 
 // ---- Migracao do formato do secrets.h (1.x -> 2.x) -------------------
@@ -140,6 +141,11 @@ struct Alvo {
   Ipv4        ip;
   Mac         mac;    // da interface CABEADA do alvo, nao do ESP32
   int         bootSegundos;
+
+  // De quantos em quantos segundos checar, com a maquina no ar. Opcional: sem
+  // ele o campo nasce zero, e zero vale INTERVALO_PADRAO_S (5 min). Assim o
+  // secrets.h de antes deste campo continua compilando.
+  int         intervaloSegundos;
 };
 
 // Tetos de PROJETO, nao de instalacao - por isso vivem aqui e nao no
@@ -156,6 +162,9 @@ constexpr int TETO_DE_ALVOS = MAQUINAS_MAX;   // 12, em configuracao.h
 // Abaixo de 10 s nao existe maquina que suba; acima de 600 s o mais
 // provavel e que alguem tenha escrito milissegundos no campo de segundos.
 constexpr int BOOT_MIN_S = 10;
+constexpr int intervaloDe(const Alvo& a) {
+  return a.intervaloSegundos == 0 ? INTERVALO_PADRAO_S : a.intervaloSegundos;
+}
 constexpr int BOOT_MAX_S = 600;
 
 constexpr Alvo ALVOS[] = SECRET_ALVOS;
@@ -209,8 +218,8 @@ const unsigned long WIFI_TIMEOUT_MS = 3UL * 60UL * 1000UL;  // 3 min
 // reinicio periodico).
 const unsigned long ESPERA_ANTES_DE_REINICIAR_MS = 10UL * 1000UL;  // 10 s
 
-const unsigned long INTERVALO_MONITORAMENTO_MS = 5UL * 60UL * 1000UL;  // 5 min
-const unsigned long INTERVALO_RETENTATIVA_MS   = 5UL * 60UL * 1000UL;  // 5 min
+// O intervalo de checagem e o quinto campo de SECRET_ALVOS, por maquina. O das
+// retentativas e o espaco entre pacotes estao em vigia.h.
 
 // O tempo de boot NAO e constante global: e o quarto campo de cada entrada
 // de SECRET_ALVOS, porque e caracteristica da maquina e nao do projeto. Um
@@ -221,19 +230,6 @@ const unsigned long INTERVALO_RETENTATIVA_MS   = 5UL * 60UL * 1000UL;  // 5 min
 // maquinas e consultado. Baixar muito so gasta CPU sem ganhar nada;
 // subir atrasa a resposta da pagina na mesma medida.
 const unsigned long PAUSA_DO_LACO_MS = 50;
-
-// Defasagem entre as maquinas no PRIMEIRO ciclo: a maquina i estreia
-// agendada para agora + i * este valor. Com uma maquina so nao muda nada
-// (i = 0), e esta escrito agora porque a etapa 3 precisa: sem defasagem,
-// N maquinas fariam a primeira verificacao todas no mesmo instante, e
-// como cada ping bloqueia por ate ~4,5 s, a ultima da fila so seria
-// atendida N vezes esse tempo depois - com a pagina presa junto.
-const unsigned long ESCALONAMENTO_INICIAL_MS = 3UL * 1000UL;  // 3 s
-
-// Quantas tentativas rapidas antes de espacar as retentativas. Evita
-// martelar a rede quando o alvo esta fisicamente desligado da tomada,
-// sem nunca desistir (o requisito e insistir ate ligar).
-const int TENTATIVAS_RAPIDAS = 3;
 
 // Reinicio periodico de higiene. Ver o bloco no inicio do loop().
 const unsigned long REINICIO_PERIODICO_MS = 24UL * 60UL * 60UL * 1000UL;  // 24 h
@@ -365,6 +361,11 @@ constexpr int DIGITOS_RESERVADOS = 4;
 constexpr char FMT_ALVO_SUBIU[]      = "%s ONLINE apos %d tentativa(s) de WoL";
 constexpr char FMT_ALVO_JA_ESTAVA[]  = "%s ONLINE (ja estava ligado no boot)";
 constexpr char FMT_ALVO_SEM_RESPOSTA[] = "%s parou de responder";
+// Os tres de baixo levam o nome desde que ha mais de uma maquina: sem ele,
+// "WoL enviado" nao diria a quem.
+constexpr char FMT_WOL_ENVIADO[]  = "%s: WoL enviado (tentativa %d)";
+constexpr char FMT_WOL_FALHOU[]   = "ERRO: %s: WoL nao saiu (tentativa %d)";
+constexpr char FMT_PAUSA_ACABOU[] = "%s: pausa acabou, vigiando de novo";
 
 // Pior caso de uma ocorrencia: o literal do formato (tirando os
 // especificadores), mais o nome no teto, mais os digitos reservados.
@@ -401,6 +402,12 @@ static_assert(piorCasoOcorrencia(FMT_ALVO_SEM_RESPOSTA, 0)
               "O texto de '%s parou de responder' cresceu e nao cabe mais no "
               "historico com um nome de ALVO_NOME_MAX caracteres. Encurte a "
               "mensagem, ou baixe o ALVO_NOME_MAX, ou aumente o HISTORICO_TEXTO.");
+
+
+static_assert(piorCasoOcorrencia(FMT_WOL_ENVIADO, DIGITOS_RESERVADOS) <= HISTORICO_TEXTO_ESPELHO - 1
+                  && piorCasoOcorrencia(FMT_WOL_FALHOU, DIGITOS_RESERVADOS) <= HISTORICO_TEXTO_ESPELHO - 1
+                  && piorCasoOcorrencia(FMT_PAUSA_ACABOU, 0) <= HISTORICO_TEXTO_ESPELHO - 1,
+              "Uma mensagem de Wake-on-LAN ou de pausa cresceu e nao cabe mais no historico com um nome de ALVO_NOME_MAX caracteres. Encurte a mensagem.");
 
 
 // ---- As travas da LISTA de alvos ------------------------------------
@@ -510,29 +517,27 @@ static_assert(!algumMacForaDaFaixa(0),
               "Um byte de MAC em SECRET_ALVOS esta fora de 0..255. Confira em src/secrets.h.");
 static_assert(!algumBootForaDaFaixa(0),
               "Um tempo de boot em SECRET_ALVOS esta fora de 10..600 s. E o tempo que a maquina leva para responder ao ping depois do Wake-on-LAN.");
+constexpr bool algumIntervaloForaDaFaixa(int i) {
+  return i != N_ALVOS && (!naFaixa(intervaloDe(ALVOS[i]), INTERVALO_MIN_S, INTERVALO_MAX_S)
+                          || algumIntervaloForaDaFaixa(i + 1));
+}
+// A conta exata esta em cabeNaCota(), que o C++11 nao roda na compilacao. Esta
+// e aproximada e tem folga minima para o lado de aceitar: quem passar daqui
+// por um triz ainda e recusado na placa, com aviso.
+constexpr double cotaUsada(int i) {
+  return i == N_ALVOS ? 0.0 : 10.0 / intervaloDe(ALVOS[i]) + cotaUsada(i + 1);
+}
+static_assert(!algumIntervaloForaDaFaixa(0),
+              "Um intervalo de checagem em SECRET_ALVOS esta fora de 10..3600 s. Confira o quinto campo em src/secrets.h.");
+static_assert(algumIntervaloForaDaFaixa(0) || cotaUsada(0) <= 1.0 + 1e-9,
+              "SECRET_ALVOS pede checagens demais. Some 10 / intervalo de cada maquina: nao pode passar de 1. Aumente algum intervalo ou tire uma maquina.");
 static_assert(!algumIpExemplo(0),
               "Um IP em SECRET_ALVOS ainda e o do exemplo. Troque em src/secrets.h pelo IP real do alvo.");
 static_assert(!algumMacExemplo(0),
               "Um MAC em SECRET_ALVOS ainda e o do exemplo. Troque em src/secrets.h pelo MAC real do alvo.");
 
-// O teto vem ANTES da trava de N_ALVOS == 1 de proposito: com uma lista
-// de 13 maquinas as duas disparam, e a do teto e a que diz o que de fato
-// precisa mudar.
 static_assert(N_ALVOS <= TETO_DE_ALVOS,
               "SECRET_ALVOS tem mais alvos do que o teto do projeto. Veja TETO_DE_ALVOS no main.cpp.");
-
-// ---- TRAVA TEMPORARIA - SAI NA ETAPA 3 ------------------------------
-// A etapa 1 troca o CONTRATO de configuracao e nada mais: o firmware
-// continua vigiando uma maquina so, pelos apelidos de ALVOS[0].
-//
-// Sem esta trava, quem pusesse duas maquinas na lista teria a segunda
-// IGNORADA EM SILENCIO - a pagina mostraria uma, o ping olharia uma, e
-// nada no aparelho diria que a outra existe. E o tipo de falha que so
-// aparece no dia em que a maquina esquecida nao acorda.
-//
-// Ela sai na etapa 3, quando o escalonador passar a percorrer a lista.
-static_assert(N_ALVOS == 1,
-              "SECRET_ALVOS ainda aceita um alvo so: o firmware desta etapa vigia uma maquina. A lista com varias entra na etapa 3.");
 
 // Comparacao byte a byte com os valores de exemplo, para pegar o "copiei
 // o template e esqueci de editar". Continua servindo aos enderecos do
@@ -618,56 +623,14 @@ WiFiUDP udp;
 WebServer server(80);
 
 // Prototipo. A definicao esta la embaixo, junto das outras funcoes do
-// servidor web, mas alvoResponde() chama atenderWeb() bem antes disso no
+// servidor web, mas pingar() chama atenderWeb() bem antes disso no
 // arquivo - e .cpp nao tem prototipagem automatica.
 void atenderWeb();
 
-enum EstadoAlvo { DESCONHECIDO, ONLINE, OFFLINE };
-
-// O estado da vigilancia de UMA maquina.
-//
-// vigilancia[] e um vetor PARALELO a carga.config.maquinas[]: vigilancia[i]
-// descreve maquinas[i], e MAQUINAS_MAX dimensiona os dois. Sem alocacao dinamica e sem String, pela mesma razao
-// do historico: o aparelho fica meses ligado, e memoria de tamanho
-// variavel neste caminho e fragmentacao garantida.
-//
-// Ate a v1.0 estes campos eram cinco variaveis globais soltas. Com uma
-// maquina dava no mesmo; com duas, cada uma teria que virar um vetor
-// separado, e nada impediria que alguem esquecesse de indexar uma delas -
-// defeito que nao aparece no teste e sim meses depois, na maquina que
-// ninguem olha.
-struct Vigilancia {
-  EstadoAlvo    estado;
-
-  // Momento da ultima transicao de estado, para a pagina dizer ha quanto
-  // tempo a maquina esta como esta.
-  unsigned long estadoDesde;
-
-  // QUANDO a ultima verificacao TERMINOU - nunca quando a proxima
-  // acontecera. A diferenca entre as duas formas nao e estilo, e esta
-  // explicada no escalonador, no loop().
-  unsigned long ultimaVerificacao;
-
-  // Quanto esperar depois dela. Muda conforme o caso: o intervalo normal
-  // de monitoramento, o tempo de boot declarado na lista, ou o intervalo
-  // espacado de retentativa.
-  unsigned long intervalo;
-
-  // Wake-on-LAN enviados desde a ultima vez que a maquina subiu. Zera
-  // quando ela sobe.
-  int tentativasWol;
-
-  // Wake-on-LAN enviados A ESTA MAQUINA, sem nunca zerar.
-  //
-  // O nome antigo era totalWolDesdeBoot, e enganava: "desde o boot"
-  // descreve onde ele vive (RAM comum, que o reinicio apaga), nao o que
-  // ele conta. Com um alvo so os dois sentidos coincidiam; com varios,
-  // cada maquina tem o seu, e um nome que fala do aparelho no contador de
-  // uma maquina manda para o lugar errado quem for ler.
-  int wolTotal;
-};
-
+// vigilancia[i] descreve carga.config.maquinas[i]. O que cada campo quer dizer,
+// e quem muda o que, esta em vigia.h.
 Vigilancia vigilancia[MAQUINAS_MAX];
+Vigia      vigia;
 
 // ---------------------------------------------------------------
 // Configuracao em uso
@@ -690,6 +653,7 @@ void configuracaoCompilada(Config& c) {
     for (int k = 0; k < 4; k++) m.ip[k] = (uint8_t)ALVOS[i].ip.o[k];
     for (int k = 0; k < 6; k++) m.mac[k] = (uint8_t)ALVOS[i].mac.b[k];
     m.bootSegundos = (uint16_t)ALVOS[i].bootSegundos;
+    m.intervaloSegundos = (uint16_t)intervaloDe(ALVOS[i]);
   }
 }
 
@@ -724,7 +688,7 @@ void carregarConfiguracao() {
   Config compilada;
   configuracaoCompilada(compilada);
   MemoriaNvs memoria;
-  carregarConfig(memoria, compilada, carga, N_ALVOS);
+  carregarConfig(memoria, compilada, carga);
 
   Serial.print("Configuracao: ");
   Serial.println(textoOrigem(carga.origem));
@@ -777,11 +741,16 @@ RTC_NOINIT_ATTR uint32_t rtcMagia;
 RTC_NOINIT_ATTR uint32_t rtcReinicios;
 RTC_NOINIT_ATTR char     rtcMotivo[48];
 
+// Quanto falta das pausas. Tem marca e soma proprias, porque tambem precisa
+// valer num reinicio que nao passou por reiniciar(), como um travamento.
+RTC_NOINIT_ATTR PausasGuardadas rtcPausas;
+
 // Caminho unico de reinicio: nenhum ESP.restart() solto no resto do
 // arquivo. Assim nao existe reinicio sem motivo registrado.
 void reiniciar(const char* motivo) {
   snprintf(rtcMotivo, sizeof(rtcMotivo), "%s", motivo);
   rtcReinicios++;
+  guardarPausas(rtcPausas, vigia, carga.config.maquinas, millis());
   rtcMagia = RTC_MAGIA;
   Serial.flush();
   delay(100);
@@ -831,25 +800,33 @@ int acordarAlvo(const Maquina& alvo) {
 static volatile bool     pingFinalizado = false;
 static volatile uint32_t pingRespostas  = 0;
 
+// Qual sessao esta valendo. Uma sessao que estourou o prazo e abandonada e o
+// firmware segue vivo; se ela terminar depois, o resultado e de outra maquina
+// e nao pode ser confundido com o da sessao atual.
+static volatile uint32_t pingSessao = 0;
+
 static void aoFinalizarPing(esp_ping_handle_t hdl, void* args) {
+  if ((uint32_t)args != pingSessao) return;
   uint32_t recebidas = 0;
   esp_ping_get_profile(hdl, ESP_PING_PROF_REPLY, &recebidas, sizeof(recebidas));
   pingRespostas  = recebidas;
   pingFinalizado = true;
 }
 
-// true = o alvo respondeu pelo menos um ICMP echo.
 // Uma unica perda de pacote nao derruba o diagnostico: sao
 // PINGS_POR_CHECAGEM tentativas e basta uma resposta.
 //
-// O false desta funcao tem um significado unico: o alvo nao
-// respondeu. Falha do proprio ESP32 nunca sai por aqui como false -
-// nesses casos o aparelho reinicia. A razao e que quem chama usa o
-// false como "o alvo esta desligado" e reage mandando Wake-on-LAN;
-// se um defeito local virasse esse mesmo false, a sentinela passaria
-// a martelar WoL para sempre num alvo que talvez esteja no ar,
-// e o log culparia o alvo por um problema que e daqui.
-bool alvoResponde(const Maquina& alvo) {
+// PING_SEM_RESPOSTA tem um significado unico: a maquina nao respondeu. Defeito
+// do proprio ESP32 sai como PING_FALHA_LOCAL, porque quem chama reage a
+// "sem resposta" mandando Wake-on-LAN, e o log culparia a maquina por um
+// problema que e daqui.
+//
+// Ate a fase 1 qualquer falha local reiniciava na hora. Agora so a terceira
+// seguida (ver aoPingar em vigia.h): com varias maquinas, reiniciar por um
+// tropeco apagaria o historico e atrasaria a checagem de todas.
+const char* motivoFalhaPing = "";
+
+ResultadoPing pingar(const Maquina& alvo) {
   esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
 
   IPAddress ip(alvo.ip);
@@ -868,33 +845,28 @@ bool alvoResponde(const Maquina& alvo) {
 
   esp_ping_callbacks_t cbs = {};
   cbs.on_ping_end = aoFinalizarPing;
+  cbs.cb_args     = (void*)(uint32_t)(pingSessao + 1);
 
+  pingSessao     = pingSessao + 1;
   pingFinalizado = false;
   pingRespostas  = 0;
 
   esp_ping_handle_t hdl = NULL;
   if (esp_ping_new_session(&cfg, &cbs, &hdl) != ESP_OK || hdl == NULL) {
     Serial.println("  [erro] nao foi possivel criar a sessao de ping");
-    // Nao da para criar a sessao quando falta heap ou nao ha socket
-    // livre - as duas coisas sao doenca do ESP32, e nenhuma delas diz
-    // nada sobre o alvo. Seguir daqui como se fosse "alvo caido"
-    // renderia WoL a toa e um log mentiroso. Pior: se for falta de
-    // heap, o quadro so piora a cada ciclo. Reiniciar devolve a memoria
-    // e os sockets ao estado inicial, que e o unico jeito de sair
-    // dessa daqui de dentro.
-    reiniciar("falha ao criar a sessao de ping");
-    return false;   // inalcancavel: reiniciar() nao retorna
+    // Falta heap ou nao ha socket livre. As duas coisas podem passar
+    // sozinhas; se nao passarem, a terceira seguida reinicia.
+    motivoFalhaPing = "falha ao criar a sessao de ping";
+    return PING_FALHA_LOCAL;
   }
 
   if (esp_ping_start(hdl) != ESP_OK) {
     Serial.println("  [erro] nao foi possivel iniciar a sessao de ping");
-    // A sessao existe mas nao arrancou: sobrou a task, o timer ou algum
-    // recurso interno. De novo, defeito local e nao diagnostico do alvo.
     // Sem stop() aqui porque nada chegou a rodar - so o delete, para nao
-    // deixar a sessao pendurada antes do reboot.
+    // deixar a sessao pendurada.
     esp_ping_delete_session(hdl);
-    reiniciar("falha ao iniciar a sessao de ping");
-    return false;   // inalcancavel: reiniciar() nao retorna
+    motivoFalhaPing = "falha ao iniciar a sessao de ping";
+    return PING_FALHA_LOCAL;
   }
 
   // Teto de seguranca: se o callback nunca vier, nao trava o loop.
@@ -912,16 +884,14 @@ bool alvoResponde(const Maquina& alvo) {
 
   if (!pingFinalizado) {
     Serial.println("  [erro] a sessao de ping nao terminou dentro do prazo");
-    // O callback nunca veio. A task do ping travou ou morreu, e sem ela
-    // pingRespostas fica em zero para sempre - o que sairia daqui como
-    // "alvo desligado" em toda checagem seguinte, indefinidamente.
-    // E o pior dos tres casos justamente por ser silencioso: a sentinela
-    // continuaria "funcionando", so que cega. Encerra a sessao pelo
-    // caminho normal e reinicia, que e o que recupera a task.
+    // O callback nao veio: a task do ping travou ou morreu. Sem este caso a
+    // contagem ficaria em zero, e sairia daqui como "maquina desligada" em
+    // toda checagem seguinte. Encerra pelo caminho normal.
     esp_ping_stop(hdl);
     esp_ping_delete_session(hdl);
-    reiniciar("ping sem retorno dentro do prazo");
-    return false;   // inalcancavel: reiniciar() nao retorna
+    pingSessao = pingSessao + 1;   // se ainda terminar, ninguem escuta
+    motivoFalhaPing = "ping sem retorno dentro do prazo";
+    return PING_FALHA_LOCAL;
   }
 
   // Obrigatorio: sem o delete a sessao vaza memoria a cada checagem,
@@ -929,7 +899,7 @@ bool alvoResponde(const Maquina& alvo) {
   esp_ping_stop(hdl);
   esp_ping_delete_session(hdl);
 
-  return pingRespostas > 0;
+  return pingRespostas > 0 ? PING_RESPONDEU : PING_SEM_RESPOSTA;
 }
 
 // ---------------------------------------------------------------
@@ -1166,7 +1136,7 @@ void emitirBlocoMaquina(unsigned long agora, const Maquina& alvo,
   // ate 6 letras), 3 da classe de cor, 11 de "verificando" e 20 da duracao.
   // Pior caso ~238 bytes.
   //
-  // A tabela vem em tres snprintf e nao em um: as seis linhas juntas
+  // A tabela vem em varios snprintf e nao em um: as seis linhas juntas
   // passariam de 320 bytes. Nao junte.
   char buf[320];
   char t1[32], t2[32];
@@ -1176,13 +1146,13 @@ void emitirBlocoMaquina(unsigned long agora, const Maquina& alvo,
   // Nome em cima, em cor neutra; o estado colorido logo abaixo. Juntar os
   // dois na mesma linha pintava o nome da maquina de verde, o que lia como
   // se o nome fizesse parte do estado.
-  formatarDuracao(t1, sizeof(t1), agora - v.estadoDesde);
+  formatarDuracao(t1, sizeof(t1), agora - (v.pausada ? v.pausadaEm : v.estadoDesde));
   const char* cor =
-      (v.estado == ONLINE) ? "on" : (v.estado == OFFLINE ? "off" : "unk");
+      v.pausada ? "unk" : (v.estado == ONLINE) ? "on" : (v.estado == OFFLINE ? "off" : "unk");
   snprintf(buf, sizeof(buf),
            "<div class='maq'><div class='nome'>%s</div>"
            "<div class='big %s'>%s</div><div class='t'>ha %s</div><table>",
-           nome, cor, nomeEstado(v.estado), t1);
+           nome, cor, v.pausada ? "PAUSADA" : nomeEstado(v.estado), t1);
   enviarHtml(buf);
 
   // Identificacao da maquina, da configuracao em uso.
@@ -1202,15 +1172,21 @@ void emitirBlocoMaquina(unsigned long agora, const Maquina& alvo,
   // Ritmo da vigilancia desta maquina.
   formatarDuracao(t1, sizeof(t1), agora - v.ultimaVerificacao);
   const unsigned long decorrido = agora - v.ultimaVerificacao;
-  if (v.intervalo > decorrido) {
+  if (v.pausada) {
+    const uint32_t passou = agora - v.pausadaEm;
+    formatarDuracao(t2, sizeof(t2), passou < v.pausaMs ? v.pausaMs - passou : 0);
+  } else if (v.querAcordar) {
+    snprintf(t2, sizeof(t2), "na fila para acordar");
+  } else if (v.intervalo > decorrido) {
     formatarDuracao(t2, sizeof(t2), v.intervalo - decorrido);
   } else {
     snprintf(t2, sizeof(t2), "agora");
   }
   snprintf(buf, sizeof(buf),
            "<tr><td>Ultima verificacao</td><td>ha %s</td></tr>"
-           "<tr><td>Proxima em</td><td>%s</td></tr>",
-           t1, t2);
+           "<tr><td>Proxima em</td><td>%s</td></tr>"
+           "<tr><td>Checada a cada</td><td>%u s</td></tr>",
+           t1, t2, (unsigned)alvo.intervaloSegundos);
   enviarHtml(buf);
 
   // Os contadores de Wake-on-LAN sao desta maquina, nao do aparelho.
@@ -1320,10 +1296,11 @@ void paginaStatus() {
   // maquinas: quando houver mais de uma, o texto de cada ocorrencia ja
   // carrega o nome (ver registrar()).
   enviarHtml("<h2>Ocorrencias</h2><ul>");
-  if (historico.total == 0) {
+  const int visiveis = ocorrenciasVisiveis(historico, carga.config.total);
+  if (visiveis == 0) {
     enviarHtml("<li>nenhuma ainda</li>");
   } else {
-    for (int i = 0; i < historico.total; i++) {
+    for (int i = 0; i < visiveis; i++) {
       const Ocorrencia& o = ocorrencia(historico, i);
       formatarDuracao(t1, sizeof(t1), agora - o.quando);
       snprintf(buf, sizeof(buf),
@@ -1462,17 +1439,29 @@ void setup() {
   // esta em carga.config.
   carregarConfiguracao();
 
-  const Maquina& primeiro = carga.config.maquinas[0];
-  Serial.print("Alvo: ");
-  Serial.print(primeiro.nome);
-  Serial.print("  ");
-  Serial.print(IPAddress(primeiro.ip));
-  Serial.print("  ");
-  imprimirMacAlvo(primeiro);
-  Serial.println();
-  Serial.print("Intervalo de monitoramento: ");
-  Serial.print(INTERVALO_MONITORAMENTO_MS / 60000UL);
-  Serial.println(" min");
+  // Antes do Wi-Fi, e nao depois: se ele nao conectar, a placa reinicia, e
+  // reiniciar() guarda as pausas. Sem carrega-las aqui, uma noite de roteador
+  // fora do ar apagaria todas. Todas estreiam na hora, uma por passagem do
+  // laco, com a pagina atendida no meio.
+  iniciarVigia(vigia, vigilancia, carga.config.total, millis());
+  const int pausadas = restaurarPausas(rtcPausas, vigia, carga.config.maquinas, millis());
+  if (pausadas > 0) {
+    Serial.print("Maquinas ainda em pausa: ");
+    Serial.println(pausadas);
+  }
+
+  for (int i = 0; i < carga.config.total; i++) {
+    const Maquina& m = carga.config.maquinas[i];
+    Serial.print("Alvo: ");
+    Serial.print(m.nome);
+    Serial.print("  ");
+    Serial.print(IPAddress(m.ip));
+    Serial.print("  ");
+    imprimirMacAlvo(m);
+    Serial.print("  a cada ");
+    Serial.print(m.intervaloSegundos);
+    Serial.println(" s");
+  }
 
   // MAC do proprio ESP32. Serve para criar reserva de DHCP no roteador e
   // para identificar o aparelho na lista de clientes - sem isso ele fica
@@ -1521,23 +1510,6 @@ void setup() {
 
   garantirWiFi();
 
-  // Estado inicial de cada maquina vigiada.
-  //
-  // O intervalo da estreia e i * ESCALONAMENTO_INICIAL_MS: a primeira
-  // entra com zero, ou seja, e verificada na primeira passagem do laco -
-  // mesmo comportamento da v1.0, que pingava logo depois do setup. As
-  // seguintes estreiam defasadas, para que N maquinas nao disputem a
-  // primeira verificacao no mesmo instante.
-  const unsigned long agora = millis();
-  for (int i = 0; i < carga.config.total; i++) {
-    vigilancia[i].estado            = DESCONHECIDO;
-    vigilancia[i].estadoDesde       = agora;
-    vigilancia[i].ultimaVerificacao = agora;
-    vigilancia[i].intervalo         = (unsigned long)i * ESCALONAMENTO_INICIAL_MS;
-    vigilancia[i].tentativasWol     = 0;
-    vigilancia[i].wolTotal          = 0;
-  }
-
   // O endereco da pagina so e impresso aqui, depois da rede existir, e
   // sai de WiFi.localIP() e nao da constante. Antes esta linha ficava la
   // em cima, no bloco anterior a conexao, imprimindo SECRET_ESP32_IP:
@@ -1557,105 +1529,92 @@ void setup() {
   server.begin();
 }
 
-// Uma verificacao completa de UMA maquina: pinga, reage, e agenda a
-// proxima. Nao espera o intervalo - quem espera e o laco.
-//
-// A unica espera que sobrou aqui dentro e a do proprio ping, que continua
-// bloqueando por ate ~4,5 s e atende a pagina por dentro (ver
-// alvoResponde). A espera pos-WoL, que na v1.0 prendia o laco por 90 s,
-// virou agendamento.
-void verificarAlvo(const Maquina& alvo, Vigilancia& v) {
+// Checa UMA maquina e conta o resultado. Quem decide o que vem depois e
+// proximoPasso(). A unica espera aqui dentro e a do ping, de ate ~4,5 s, que
+// atende a pagina por dentro.
+void checarMaquina(int i) {
+  const Maquina& alvo = carga.config.maquinas[i];
+
   // O heap livre entra no log de cada ciclo como termometro de
   // fragmentacao, nao de vazamento.
   //
-  // Criar e destruir uma sessao de ping a cada 5 min, para sempre (~105
-  // mil por ano), ja levantou a duvida de vazamento. Ela esta encerrada.
+  // Criar e destruir uma sessao de ping a cada checagem, para sempre, ja
+  // levantou a duvida de vazamento. Ela esta encerrada.
   // O fonte e publico, em components/lwip/apps/ping/ping_sock.c no
   // repositorio espressif/esp-idf, e mostra que esp_ping_delete_session()
   // apenas marca a sessao para encerrar. Quem libera e a task interna do
   // ping, que devolve memoria, buffer do pacote, socket e a si mesma em
-  // ate ~1 s. Contra 5 min ate a proxima verificacao, nao vaza.
+  // ate ~1 s.
   Serial.print("Verificando o ");
   Serial.print(alvo.nome);
   Serial.print(" (heap livre: ");
   Serial.print(ESP.getFreeHeap());
   Serial.print(" bytes)... ");
 
-  if (alvoResponde(alvo)) {
-    if (v.estado != ONLINE) {
-      Serial.println("ONLINE.");
-      if (v.estado == OFFLINE) {
-        Serial.print("Subiu depois de ");
-        Serial.print(v.tentativasWol);
-        Serial.println(" tentativa(s) de Wake-on-LAN.");
-        registrar(FMT_ALVO_SUBIU, alvo.nome, v.tentativasWol);
-      } else {
-        registrar(FMT_ALVO_JA_ESTAVA, alvo.nome);
-      }
-      v.estado = ONLINE;
-      v.estadoDesde = millis();
-      v.tentativasWol = 0;
-    } else {
+  // O relogio parte de DEPOIS do ping. Marcar no inicio encurtaria o ciclo
+  // pela duracao dele.
+  const ResultadoPing r = pingar(alvo);
+  switch (aoPingar(vigia, i, alvo, r, millis())) {
+    case CONTINUA_NO_AR:
       // Nao registra: o tique de rotina esgotaria o historico em 100 min.
       Serial.println("continua online.");
-    }
-
-    v.intervalo = INTERVALO_MONITORAMENTO_MS;
-    // O relogio parte DAQUI, o mesmo ponto em que a v1.0 chamava
-    // esperar(). Marcar no inicio da funcao encurtaria o ciclo pela
-    // duracao do ping.
-    v.ultimaVerificacao = millis();
-    return;
+      break;
+    case JA_ESTAVA_NO_AR:
+      Serial.println("ONLINE.");
+      registrar(FMT_ALVO_JA_ESTAVA, alvo.nome);
+      break;
+    case SUBIU:
+      Serial.println("ONLINE.");
+      Serial.print("Subiu depois de ");
+      Serial.print(vigilancia[i].subiuApos);
+      Serial.println(" tentativa(s) de Wake-on-LAN.");
+      registrar(FMT_ALVO_SUBIU, alvo.nome, vigilancia[i].subiuApos);
+      break;
+    case CAIU:
+      registrar(FMT_ALVO_SEM_RESPOSTA, alvo.nome);
+      Serial.println("SEM RESPOSTA.");
+      break;
+    case CONTINUA_FORA:
+      Serial.println("SEM RESPOSTA.");
+      break;
+    case FALHA_LOCAL:
+      Serial.println("  Falha da placa, nao da maquina. Repetindo em 10 s.");
+      registrar("ERRO: %s", motivoFalhaPing);
+      break;
+    case HORA_DE_REINICIAR:
+      Serial.println("  Terceira falha seguida. Reiniciando.");
+      reiniciar(motivoFalhaPing);
+      break;
   }
+}
 
-  // Nao respondeu: tratar como desligado e acordar.
-  Serial.println("SEM RESPOSTA.");
-  if (v.estado != OFFLINE) {
-    registrar(FMT_ALVO_SEM_RESPOSTA, alvo.nome);
-    v.estadoDesde = millis();
-  }
-  v.estado = OFFLINE;
-  v.tentativasWol++;
-  v.wolTotal++;
-
+void acordarMaquina(int i) {
+  const Maquina& alvo = carga.config.maquinas[i];
   Serial.print("Enviando Wake-on-LAN (tentativa ");
-  Serial.print(v.tentativasWol);
+  Serial.print(vigilancia[i].tentativasWol + 1);
   Serial.print(") para ");
   imprimirMacAlvo(alvo);
   Serial.println();
 
-  const int enviados = acordarAlvo(alvo);
+  const int enviados  = acordarAlvo(alvo);
+  const int tentativa = aoAcordar(vigia, i, alvo, millis());
   if (enviados == 0) {
     Serial.println("  [erro] nenhum magic packet saiu. Problema de rede no ESP32.");
-    registrar("ERRO: nenhum magic packet saiu (tentativa %d)", v.tentativasWol);
+    registrar(FMT_WOL_FALHOU, alvo.nome, tentativa);
   } else {
-    registrar("WoL enviado - tentativa %d, %d/%d pacotes", v.tentativasWol, enviados, REPETICOES);
+    // So as tentativas rapidas. Dali em diante sao iguais a cada 5 min, e com
+    // 12 maquinas fora apagariam em meia hora a linha de quando cada uma
+    // caiu. O total continua no cartao da maquina.
+    if (tentativa <= TENTATIVAS_RAPIDAS) registrar(FMT_WOL_ENVIADO, alvo.nome, tentativa);
     Serial.print("  ");
     Serial.print(enviados);
     Serial.print("/");
     Serial.print(REPETICOES);
     Serial.println(" pacotes enviados.");
   }
-
-  // Nas primeiras tentativas espera so o tempo de boot; depois disso
-  // espaca, presumindo que o alvo esta fora da tomada. Nunca desiste.
-  //
-  // O tempo de boot vem da entrada da maquina na lista, em segundos.
-  const unsigned long espera =
-      (v.tentativasWol <= TENTATIVAS_RAPIDAS)
-          ? (unsigned long)alvo.bootSegundos * 1000UL
-          : INTERVALO_RETENTATIVA_MS;
-
-  v.intervalo = espera;
-
   Serial.print("Aguardando ");
-  Serial.print(espera / 1000UL);
+  Serial.print(vigilancia[i].intervalo / 1000UL);
   Serial.println("s antes de verificar de novo.");
-
-  // ESTA ESPERA NAO BLOQUEIA MAIS. Na v1.0 havia um esperar(espera) aqui,
-  // e o laco ficava preso 90 s por maquina. Agora so agenda: o laco volta
-  // a rodar, atende a pagina e, quando a hora chegar, entra de novo.
-  v.ultimaVerificacao = millis();
 }
 
 void loop() {
@@ -1718,38 +1677,24 @@ void loop() {
   // laco passa aqui a cada PAUSA_DO_LACO_MS.
   atenderWeb();
 
-  // O ESCALONADOR.
-  //
-  // Procura a primeira maquina cuja hora chegou e cuida de UMA por
-  // passagem. Uma so porque a verificacao bloqueia pelo tempo do ping
-  // (ate ~4,5 s): atender duas de enfiada dobraria esse tempo com a
-  // pagina esperando, sem nenhum ganho - a segunda sera atendida na
-  // passagem seguinte, 50 ms depois.
-  //
-  // A COMPARACAO E POR SUBTRACAO, e isso nao e preferencia de estilo.
-  //
-  // Guardar QUANDO FOI a ultima verificacao e perguntar
-  // "(agora - ultima) >= intervalo" sobrevive ao estouro de millis(): a
-  // subtracao em unsigned long de 32 bits da o intervalo decorrido
-  // correto mesmo quando o contador da a volta, aos ~49,7 dias.
-  //
-  // A forma tentadora - guardar o INSTANTE DA PROXIMA verificacao e
-  // testar "agora >= proxima" - quebra exatamente ali: perto do estouro,
-  // "proxima" e calculado como um numero enorme, millis() volta a zero, e
-  // a condicao fica falsa por ~49 dias. O firmware nao verificaria nada
-  // nesse periodo, sem emitir uma unica mensagem - a pior especie de
-  // defeito, porque o aparelho continua parecendo vivo.
-  //
-  // O reinicio periodico de 24 h faz esse estouro nunca acontecer na
-  // pratica, mas isso e coincidencia de configuracao e nao garantia: o
-  // static_assert de REINICIO_PERIODICO_MS permite ate 40 dias. Quem
-  // levar a constante para perto do teto herdaria o defeito de brinde.
-  const unsigned long agora = millis();
-  for (int i = 0; i < carga.config.total; i++) {
-    if (agora - vigilancia[i].ultimaVerificacao >= vigilancia[i].intervalo) {
-      verificarAlvo(carga.config.maquinas[i], vigilancia[i]);
+  // O ESCALONADOR decide em vigia.h: uma coisa por passagem, a mais atrasada
+  // primeiro, e as comparacoes de tempo que sobrevivem a volta do millis().
+  const Passo passo = proximoPasso(vigia, millis());
+  switch (passo.acao) {
+    case NADA:    break;
+    case PINGAR:  checarMaquina(passo.maquina);  break;
+    case ACORDAR: acordarMaquina(passo.maquina); break;
+    case PAUSA_ACABOU:
+      registrar(FMT_PAUSA_ACABOU, carga.config.maquinas[passo.maquina].nome);
       break;
-    }
+  }
+
+  // Um travamento nao passa por reiniciar(). Assim ele custa no maximo 10 s a
+  // mais de pausa, e nao a pausa inteira.
+  static uint32_t pausasGuardadasEm = 0;
+  if (millis() - pausasGuardadasEm >= 10000UL) {
+    pausasGuardadasEm = millis();
+    guardarPausas(rtcPausas, vigia, carga.config.maquinas, pausasGuardadasEm);
   }
 
   delay(PAUSA_DO_LACO_MS);
