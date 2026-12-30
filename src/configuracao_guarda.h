@@ -82,10 +82,22 @@ inline void textoAviso(char* saida, size_t tamanho, const Carga& r, int aviso) {
 
 // Resume o conteudo da configuracao num numero, para saber se o secrets.h
 // mudou. A ordem e a impressao entram zeradas, senao ela dependeria de si.
-inline uint32_t impressaoDaConfig(const Config& c) {
+inline uint32_t impressaoDaConfig(const Config& c, int versao = CONFIG_VERSAO) {
   uint8_t b[CONFIG_BYTES_MAX];
-  const int n = montarConfig(b, sizeof(b), c, 0, 0);
+  const int n = montarConfig(b, sizeof(b), c, 0, 0, versao);
   return n > 0 ? ler32(b + n - 4) : 0;
+}
+
+// O secrets.h de agora e o mesmo que foi importado? A fase 1 fez a impressao
+// sem o intervalo, entao com ela a comparacao e na versao 1 - e so vale se
+// ninguem escreveu um intervalo no secrets.h desde entao.
+inline bool mesmoSecrets(const Config& compilada, uint32_t impressao, int versao) {
+  if (versao < 2) {
+    for (int i = 0; i < compilada.total; i++) {
+      if (compilada.maquinas[i].intervaloSegundos != INTERVALO_PADRAO_S) return false;
+    }
+  }
+  return impressaoDaConfig(compilada, versao) == impressao;
 }
 
 // Maior que o formato de hoje, para reconhecer um mais novo.
@@ -112,7 +124,7 @@ inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r
   }
 
   // 1. Le as duas copias e fica com a mais recente entre as boas.
-  int      boa = -1;
+  int      boa = -1, versaoBoa = CONFIG_VERSAO;
   uint32_t ordemBoa = 0, impressaoBoa = 0;
   uint32_t soma[2] = {0, 0};
   int      tamanho[2] = {0, 0};
@@ -138,6 +150,7 @@ inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r
         // da a volta e recomeca do zero.
         if (boa < 0 || (int32_t)(ordem - ordemBoa) > 0) {
           boa          = i;
+          versaoBoa    = b[4];
           ordemBoa     = ordem;
           impressaoBoa = impressao;
           r.config     = lida;
@@ -150,8 +163,10 @@ inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r
   const bool     secretsBom = r.erro == CFG_OK;
   const uint32_t impressao  = impressaoDaConfig(compilada);
   uint32_t       ordem      = ordemBoa;
-  if (boa >= 0 && (impressao == impressaoBoa || !secretsBom)) {
+  if (boa >= 0 && (!secretsBom || mesmoSecrets(compilada, impressaoBoa, versaoBoa))) {
     r.origem = ORIGEM_PLACA;
+    // Convertida: passa a valer a impressao do formato novo.
+    if (secretsBom) impressaoBoa = impressao;
     if (estragadas > 0) r.avisos |= AVISO_COPIA_ESTRAGADA;
   } else {
     r.config     = compilada;
@@ -173,7 +188,9 @@ inline void carregarConfig(MemoriaConfig& mem, const Config& compilada, Carga& r
     // que so o novo entende.
     r.avisos |= AVISO_MAIS_NOVA;
     if (r.origem == ORIGEM_REIMPORTADA) r.origem = ORIGEM_COMPILADA;
-  } else if (r.origem == ORIGEM_PLACA || secretsBom) {
+  } else if (secretsBom || (r.origem == ORIGEM_PLACA && versaoBoa == CONFIG_VERSAO)) {
+    // Versao antiga com secrets.h ruim fica como esta: sem ele nao da para
+    // refazer a impressao, e o proximo boot importaria por cima.
     uint8_t   b[CONFIG_BYTES_MAX];
     const int n = montarConfig(b, sizeof(b), r.config, ordem, impressaoBoa);
     // Primeiro a copia que NAO e a boa: a boa so e tocada depois que a outra

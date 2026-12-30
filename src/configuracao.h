@@ -21,8 +21,11 @@
 //   8        4        ordem: a copia de ordem maior e a mais recente
 //   12       4        impressao do secrets.h de onde ela veio
 //   16       110      ssid, senha, IP, gateway, mascara
-//   126      31 cada  nome, IP, MAC, tempo de boot
+//   126      33 cada  nome, IP, MAC, tempo de boot, intervalo
 //   fim      4        soma de conferencia (CRC32) de tudo antes dela
+//
+// A versao 1, da fase 1, nao tinha o intervalo: 31 bytes por maquina. Ela
+// continua sendo lida, para a placa nao perder a configuracao ao atualizar.
 //
 // A marca, a versao e a soma no fim NAO podem mudar de lugar em versao
 // nenhuma: e por elas que um firmware antigo reconhece uma configuracao mais
@@ -32,18 +35,24 @@
 #include <string.h>
 
 const int     MAQUINAS_MAX  = 12;
-const uint8_t CONFIG_VERSAO = 1;
+const uint8_t CONFIG_VERSAO = 2;
 
 const int CONFIG_CABECALHO     = 16;
 const int CONFIG_REDE          = 33 + 65 + 4 + 4 + 4;
-const int CONFIG_MAQUINA       = 19 + 4 + 6 + 2;
+const int CONFIG_MAQUINA       = 19 + 4 + 6 + 2 + 2;
 const int CONFIG_BYTES_MAX     = CONFIG_CABECALHO + CONFIG_REDE + MAQUINAS_MAX * CONFIG_MAQUINA + 4;
+
+// De quanto em quanto tempo uma maquina NO AR e checada.
+const uint16_t INTERVALO_MIN_S    = 10;     // a checagem leva de 2 a 4 s
+const uint16_t INTERVALO_MAX_S    = 3600;
+const uint16_t INTERVALO_PADRAO_S = 300;
 
 struct Maquina {
   char     nome[19];       // 18 e o teto que cabe no historico
   uint8_t  ip[4];
   uint8_t  mac[6];         // da interface CABEADA da maquina
   uint16_t bootSegundos;
+  uint16_t intervaloSegundos;
 };
 
 struct Config {
@@ -58,7 +67,8 @@ struct Config {
 
 enum ErroConfig {
   CFG_OK, CFG_SSID, CFG_SENHA, CFG_IP_PLACA, CFG_GATEWAY, CFG_MASCARA, CFG_TOTAL,
-  CFG_NOME, CFG_IP_MAQUINA, CFG_MAC, CFG_BOOT, CFG_REPETIDA
+  CFG_NOME, CFG_IP_MAQUINA, CFG_MAC, CFG_BOOT, CFG_REPETIDA,
+  CFG_INTERVALO, CFG_COTA
 };
 
 enum LeituraConfig { CONFIG_VAZIA, CONFIG_BOA, CONFIG_ESTRAGADA, CONFIG_MAIS_NOVA };
@@ -77,6 +87,8 @@ inline const char* textoErro(ErroConfig e) {
     case CFG_MAC:        return "MAC de maquina";
     case CFG_BOOT:       return "tempo de boot";
     case CFG_REPETIDA:   return "maquina repetida";
+    case CFG_INTERVALO:  return "intervalo de checagem";
+    case CFG_COTA:       return "checagens demais";
   }
   return "erro desconhecido";
 }
@@ -127,6 +139,47 @@ inline bool macBom(const uint8_t* m) {
   return soma != 0 && (m[0] & 1) == 0;     // bit 0 ligado = grupo ou broadcast
 }
 
+// A placa checa uma maquina por vez, entao cabe um tanto de checagens por
+// minuto. Cada maquina gasta 10 s divididos pelo intervalo dela, e a soma nao
+// passa de 1: 12 maquinas a cada 2 min, ou 6 a cada minuto, ou uma a cada 10 s.
+//
+// A CONTA E EXATA DE PROPOSITO. Com ponto flutuante, ou arredondando, 12
+// maquinas a cada 2 min - que tem que caber - podiam ser recusadas. Aqui a
+// soma e uma fracao: num/den. O denominador e o produto dos intervalos, ate
+// 3600^12, que nao cabe em 64 bits; por isso os numeros sao vetores.
+const int COTA_PARTES = 5;   // 160 bits; 10 x 3600^12 ocupa 145
+
+inline void cotaMultiplicar(uint32_t* a, uint32_t k) {
+  uint64_t sobe = 0;
+  for (int i = 0; i < COTA_PARTES; i++) {
+    sobe += (uint64_t)a[i] * k;
+    a[i] = (uint32_t)sobe;
+    sobe >>= 32;
+  }
+}
+
+inline bool cabeNaCota(const Maquina* m, int total) {
+  uint32_t num[COTA_PARTES] = {0}, den[COTA_PARTES] = {1};
+  for (int i = 0; i < total; i++) {
+    // num/den + 10/s  =  (num * s + 10 * den) / (den * s)
+    uint32_t dez[COTA_PARTES];
+    memcpy(dez, den, sizeof(dez));
+    cotaMultiplicar(dez, 10);
+    cotaMultiplicar(num, m[i].intervaloSegundos);
+    cotaMultiplicar(den, m[i].intervaloSegundos);
+    uint64_t sobe = 0;
+    for (int k = 0; k < COTA_PARTES; k++) {
+      sobe += (uint64_t)num[k] + dez[k];
+      num[k] = (uint32_t)sobe;
+      sobe >>= 32;
+    }
+  }
+  for (int k = COTA_PARTES - 1; k >= 0; k--) {
+    if (num[k] != den[k]) return num[k] < den[k];
+  }
+  return true;
+}
+
 inline ErroConfig validarConfig(const Config& c) {
   if (tamanhoTexto(c.ssid, sizeof(c.ssid)) <= 0) return CFG_SSID;
   if (!senhaBoa(c.senha)) return CFG_SENHA;
@@ -142,6 +195,7 @@ inline ErroConfig validarConfig(const Config& c) {
     if (!ipDeAparelho(m.ip) || memcmp(m.ip, c.ip, 4) == 0) return CFG_IP_MAQUINA;
     if (!macBom(m.mac)) return CFG_MAC;
     if (m.bootSegundos < 10 || m.bootSegundos > 600) return CFG_BOOT;
+    if (m.intervaloSegundos < INTERVALO_MIN_S || m.intervaloSegundos > INTERVALO_MAX_S) return CFG_INTERVALO;
     for (int j = 0; j < i; j++) {
       const Maquina& o = c.maquinas[j];
       if (strcmp(m.nome, o.nome) == 0 || memcmp(m.ip, o.ip, 4) == 0 || memcmp(m.mac, o.mac, 6) == 0) {
@@ -149,7 +203,7 @@ inline ErroConfig validarConfig(const Config& c) {
       }
     }
   }
-  return CFG_OK;
+  return cabeNaCota(c.maquinas, c.total) ? CFG_OK : CFG_COTA;
 }
 
 // ---- Montar e desmontar --------------------------------------------------
@@ -176,18 +230,20 @@ inline uint32_t ler32(const uint8_t* o) {
 inline void por(uint8_t*& d, const void* o, int n) { memcpy(d, o, n); d += n; }
 inline void tirar(const uint8_t*& o, void* d, int n) { memcpy(d, o, n); o += n; }
 
-inline int bytesDaConfig(int total) {
-  return CONFIG_CABECALHO + CONFIG_REDE + total * CONFIG_MAQUINA + 4;
+inline int bytesDaConfig(int total, int versao = CONFIG_VERSAO) {
+  return CONFIG_CABECALHO + CONFIG_REDE + total * (CONFIG_MAQUINA - (versao < 2 ? 2 : 0)) + 4;
 }
 
-// Devolve quantos bytes usou, ou 0 se nao couber.
-inline int montarConfig(uint8_t* destino, int tamanho, const Config& c, uint32_t ordem, uint32_t impressao) {
+// Devolve quantos bytes usou, ou 0 se nao couber. A versao 1 so e montada
+// para comparar com o que a fase 1 gravou.
+inline int montarConfig(uint8_t* destino, int tamanho, const Config& c, uint32_t ordem, uint32_t impressao,
+                        int versao = CONFIG_VERSAO) {
   if (c.total < 1 || c.total > MAQUINAS_MAX) return 0;
-  const int n = bytesDaConfig(c.total);
+  const int n = bytesDaConfig(c.total, versao);
   if (n > tamanho) return 0;
 
   memcpy(destino, "SNTL", 4);
-  destino[4] = CONFIG_VERSAO;
+  destino[4] = (uint8_t)versao;
   destino[5] = c.total;
   destino[6] = (uint8_t)n;
   destino[7] = (uint8_t)(n >> 8);
@@ -207,6 +263,9 @@ inline int montarConfig(uint8_t* destino, int tamanho, const Config& c, uint32_t
     por(d, m.mac, 6);
     *d++ = (uint8_t)m.bootSegundos;
     *d++ = (uint8_t)(m.bootSegundos >> 8);
+    if (versao < 2) continue;
+    *d++ = (uint8_t)m.intervaloSegundos;
+    *d++ = (uint8_t)(m.intervaloSegundos >> 8);
   }
   escrever32(d, crc32(destino, n - 4));
   return n;
@@ -219,11 +278,12 @@ inline LeituraConfig desmontarConfig(const uint8_t* origem, int n, Config& c, ui
   if (n < CONFIG_CABECALHO + 4 || memcmp(origem, "SNTL", 4) != 0) return CONFIG_ESTRAGADA;
   if (crc32(origem, n - 4) != ler32(origem + n - 4)) return CONFIG_ESTRAGADA;
   if (origem[4] > CONFIG_VERSAO) return CONFIG_MAIS_NOVA;
-  if (origem[4] != CONFIG_VERSAO) return CONFIG_ESTRAGADA;
+  const int versao = origem[4];
+  if (versao < 1) return CONFIG_ESTRAGADA;
 
   const int total = origem[5];
   if (total < 1 || total > MAQUINAS_MAX) return CONFIG_ESTRAGADA;
-  if (n != bytesDaConfig(total) || n != (origem[6] | (origem[7] << 8))) return CONFIG_ESTRAGADA;
+  if (n != bytesDaConfig(total, versao) || n != (origem[6] | (origem[7] << 8))) return CONFIG_ESTRAGADA;
 
   Config lida;
   memset(&lida, 0, sizeof(lida));
@@ -240,6 +300,10 @@ inline LeituraConfig desmontarConfig(const uint8_t* origem, int n, Config& c, ui
     tirar(o, m.ip, 4);
     tirar(o, m.mac, 6);
     m.bootSegundos = (uint16_t)(o[0] | (o[1] << 8));
+    o += 2;
+    m.intervaloSegundos = INTERVALO_PADRAO_S;
+    if (versao < 2) continue;
+    m.intervaloSegundos = (uint16_t)(o[0] | (o[1] << 8));
     o += 2;
   }
   if (validarConfig(lida) != CFG_OK) return CONFIG_ESTRAGADA;
