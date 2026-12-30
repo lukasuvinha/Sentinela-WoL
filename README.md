@@ -1,10 +1,10 @@
 # Sentinela Wake-on-LAN
 
-Dispositivo autônomo baseado em ESP32 que vigia uma máquina da rede e a
-liga por Wake-on-LAN quando ela para de responder.
+Dispositivo autônomo baseado em ESP32 que vigia até 12 máquinas da rede e as
+liga por Wake-on-LAN quando param de responder.
 
-Fica ligado permanentemente numa tomada. A cada 5 minutos pinga o alvo;
-enquanto responder, só observa. Quando para de responder, envia o magic
+Fica ligado permanentemente numa tomada. A cada 5 minutos, ou no
+intervalo que você escolher, pinga cada máquina; enquanto responder, só observa. Quando para de responder, envia o magic
 packet, espera o tempo de boot e confere de novo, repetindo até a máquina
 subir. Serve uma página de status HTTP para consulta pelo navegador.
 
@@ -44,13 +44,12 @@ checagem não funcionou". Se a sessão de ping não pode ser criada,
 não arranca, ou termina sem resposta da tarefa interna, o problema é do
 ESP32 e não do alvo. Concluir "alvo desligado" nesses casos faria a
 sentinela mandar Wake-on-LAN à toa num servidor que talvez esteja no ar,
-e o log culparia o alvo por um defeito local. Por isso o firmware avisa e
-reinicia, que é o que efetivamente cura essas três falhas. Detalhe de
+e o log culparia o alvo por um defeito local. Por isso o firmware avisa,
+repete a checagem 10 s depois e só reinicia na terceira falha seguida. Detalhe de
 cada uma na tabela de mensagens da serial, mais adiante.
 
-O projeto roda exclusivamente em ESP32 físico. Não há simulador no
-fluxo: build e teste acontecem na própria placa, via USB e serial
-monitor.
+O projeto roda exclusivamente em ESP32 físico. A parte que
+decide é testada no PC; rede e página, na própria placa.
 
 ### Por que ping por IP e não pelo MAC
 
@@ -85,6 +84,7 @@ sentinela-wol/
 ├── partitions.csv            # divisao da flash
 ├── src/
 │   ├── main.cpp              # firmware
+│   ├── vigia.h               # quem checar, quem acordar e quando
 │   ├── historico.h           # historico de ocorrencias, sem Arduino
 │   ├── configuracao.h        # formato da configuracao salva, sem Arduino
 │   ├── configuracao_guarda.h # escolha entre a salva e a do secrets.h
@@ -96,6 +96,7 @@ sentinela-wol/
 │   ├── test_config/
 │   ├── test_guarda/
 │   ├── test_html/
+│   ├── test_vigia/
 │   └── test_particoes/
 └── .vscode/
     └── extensions.json       # recomenda a extensao PlatformIO
@@ -203,14 +204,35 @@ que reclamar — ela veria um zero legítimo. Guardando `int`, o valor chega
 inteiro e a mensagem pode dizer que está fora de 0..255. A conversão
 acontece no uso.
 
-#### Nesta versão a lista aceita uma máquina só
+#### Várias máquinas, e de quanto em quanto tempo
 
-O firmware vigia uma máquina, e o build **para** se a lista tiver mais de
-uma. A trava é temporária e sai quando o escalonador existir. Ela está aí
-porque, sem ela, a segunda máquina seria **ignorada em silêncio**: a
-página mostraria uma, o ping olharia uma, e nada no aparelho diria que a
-outra existe. É o tipo de falha que só aparece no dia em que a máquina
-esquecida não acorda.
+A lista aceita até **12 máquinas**, uma por linha. O quinto campo, opcional,
+é o intervalo de checagem em segundos, de 10 a 3600. Sem ele, valem 5 min:
+
+```c
+#define SECRET_ALVOS { \
+  { "servidor", Ipv4(192, 0, 2, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
+  { "nas",      Ipv4(192, 0, 2, 101), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFE), 60, 120 }, \
+}
+```
+
+A placa checa uma máquina por vez, então cabe um tanto de checagens. Cada
+máquina gasta `10 / intervalo`, e a soma não pode passar de 1:
+
+| Intervalo de todas | Quantas cabem |
+|---|---|
+| 10 s | 1 |
+| 20 s | 2 |
+| 30 s | 3 |
+| 45 s | 4 |
+| 1 min | 6 |
+| 1 min 30 s | 9 |
+| 2 min ou mais | 12 |
+
+Os intervalos podem ser misturados. Uma lista que passe da conta não compila.
+
+O intervalo vale para máquina **no ar**. Uma desligada segue sempre o mesmo
+ritmo: três tentativas no tempo de boot dela, depois uma a cada 5 min.
 
 ### Migrar da 1.x
 
@@ -297,20 +319,21 @@ biblioteca externa.
 
 Também está ligado o `monitor_filters = esp32_exception_decoder`, que
 traduz backtrace de crash em `arquivo:linha` em vez de endereços crus.
-Útil justamente porque os três caminhos de falha da checagem reiniciam o
-aparelho: se algum dia o reinício vier de um panic em vez do
+Útil justamente porque falhas seguidas da checagem reiniciam o aparelho: se algum dia o reinício vier de um panic em vez do
 `ESP.restart()`, a diferença aparece na serial.
 
 ### Tempos
 
-Constantes no topo do `main.cpp`:
+Constantes no `vigia.h` e no topo do `main.cpp`:
 
 | Constante | Valor | Papel |
 |---|---|---|
-| `INTERVALO_MONITORAMENTO_MS` | 5&nbsp;min | Espera entre checagens com o alvo no ar. |
+| intervalo | por máquina, 5&nbsp;min se omitido | Espera entre checagens com o alvo no ar. Quinto campo de `SECRET_ALVOS`. |
 | tempo de boot | por máquina | Tempo dado ao alvo para subir a rede depois do WoL. **Não é constante do `main.cpp`**: é o quarto campo de cada entrada em `SECRET_ALVOS`. Ver "O formato da lista de alvos". |
 | `INTERVALO_RETENTATIVA_MS` | 5&nbsp;min | Espera entre WoL depois das tentativas rápidas. |
 | `TENTATIVAS_RAPIDAS` | 3 | Quantos WoL no ritmo do tempo de boot antes de espaçar para 5 min. |
+| `ESPACO_ENTRE_WOL_MS` | 12&nbsp;s | Espaço mínimo entre acordar uma máquina e outra. Depois de uma queda de energia, evita que todas liguem no mesmo instante. |
+| `REPETIR_FALHA_LOCAL_MS` | 10&nbsp;s | Espera para refazer uma checagem que falhou por defeito da própria placa. |
 | `PINGS_POR_CHECAGEM` | 3 | Basta 1 resposta para considerar online. |
 
 O escalonamento existe para não martelar a rede quando o alvo está
@@ -392,6 +415,7 @@ Sentinela Wake-on-LAN
 │ MAC                   AA:BB:...      │
 │ Última verificação    há 2min        │
 │ Próxima em            3min           │
+│ Checada a cada        300 s          │
 │ WoL desde a última subida     0      │
 │ WoL desde o boot              1      │
 └──────────────────────────────────────┘
@@ -405,10 +429,8 @@ ESP32
 
 **O cartão é a unidade que se repete.** Tudo que é de uma máquina está
 dentro dele — nome, estado, endereço e os contadores dela — e nada do
-aparelho. Quando o projeto passar a acordar mais de uma, só esse bloco
-cresce, por repetição, e o resto da página fica igual. No `main.cpp` ele
-já é uma função separada (`emitirBlocoMaquina()`) chamada uma única vez,
-que é o ponto exato onde entra o laço.
+aparelho. Com várias máquinas, só esse bloco se repete, e o resto da página
+fica igual.
 
 | Bloco | Campo | O que é |
 |---|---|---|
@@ -416,10 +438,11 @@ que é o ponto exato onde entra o laço.
 | Máquina | Estado e "há ..." | `ONLINE`, `OFFLINE` ou `verificando`, colorido, e há quanto tempo está assim. Conta desde a última **transição**, não desde o boot. |
 | Máquina | IP&nbsp;/&nbsp;MAC | Os da configuração em uso. Serve para conferir na hora se o firmware gravado é o que se pensa que é. |
 | Máquina | Última verificação | Há quanto tempo foi o último ping. |
-| Máquina | Próxima&nbsp;em | Quanto falta para a próxima. Mostra `agora` quando o ciclo já deveria ter acontecido — o aparelho está no meio de uma checagem. |
+| Máquina | Próxima&nbsp;em | Quanto falta para a próxima. Mostra `agora` quando o ciclo já deveria ter acontecido — o aparelho está no meio de uma checagem. `na fila para acordar` quando ela espera os 12 s de outra. |
+| Máquina | Checada&nbsp;a&nbsp;cada | O intervalo dela com a máquina no ar. |
 | Máquina | WoL desde a última subida | Magic packets enviados desde a última vez que o alvo respondeu. Zera quando ele sobe. |
 | Máquina | WoL total desde o boot do ESP32 | Total acumulado de magic packets enviados a **esta máquina**. Não zera. O rótulo diz "do ESP32" de propósito: o contador vive na RAM do aparelho, então é o boot dele que o zera — não o da máquina vigiada. |
-| Ocorrências | lista | Até 20 eventos, do mais recente para o mais antigo. Vale para todas as máquinas. |
+| Ocorrências | lista | Até 20 eventos com uma máquina, mais 4 por máquina extra, do mais recente para o mais antigo. Vale para todas as máquinas. |
 | ESP32 | Firmware | A versão editada a mão e o momento da compilação. Ver "Carimbo de versão". |
 | ESP32 | Ligado&nbsp;há | Tempo desde o último boot. Ver a ressalva do reinício periódico (24 h no padrão), adiante. |
 | ESP32 | IP | Do próprio ESP32, lido da pilha de rede — o que ele de fato está usando. |
@@ -620,14 +643,15 @@ pelo mecanismo da próxima seção.
 
 ## Histórico de ocorrências e contadores de reinício
 
-A página de status mostra até **20 ocorrências**, da mais recente para a
-mais antiga, com "há quanto tempo" ao lado de cada uma.
+A página de status mostra até **20 ocorrências** com uma máquina, e mais 4
+por máquina extra, até 64. Vão da mais recente para a mais antiga, com "há
+quanto tempo" ao lado de cada uma.
 
 ### Vetor de tamanho fixo, e por que
 
-O histórico é um vetor circular de 20 posições, com texto de 56 bytes
+O histórico é um vetor circular de 64 posições, com texto de 56 bytes
 cada, reservado uma vez na inicialização e imutável dali em diante. Sem
-`String`, sem `new`, sem `malloc`, sem `std::vector`. Quando a 21a
+`String`, sem `new`, sem `malloc`, sem `std::vector`. Quando a 65a
 ocorrência chega, ela sobrescreve a mais antiga.
 
 A razão é a mesma que guia o resto do firmware: este aparelho fica meses
@@ -697,8 +721,8 @@ transcrito aqui de propósito.
 |---|---|
 | Boot | Uma vez por inicialização, antes de tudo |
 | Transição de Wi-Fi | Primeira conexão; queda e volta, com as seguidas agrupadas numa linha |
-| Mudança de estado do alvo | Passou a responder, ou parou de responder |
-| Wake-on-LAN enviado | Uma por tentativa, com o número da tentativa e quantos pacotes saíram |
+| Mudança de estado do alvo | Passou a responder, parou de responder, ou a pausa dela acabou |
+| Wake-on-LAN enviado | Só as três primeiras tentativas. As seguintes são iguais e, com várias máquinas fora, apagariam o registro de quando cada uma caiu. O total fica no cartão da máquina |
 | Erro | Falha que o firmware detectou e não conseguiu resolver sozinho |
 | Motivo do último reinício | Reinjetado no boot, a partir da RTC RAM |
 
@@ -970,7 +994,7 @@ Algumas placas exigem segurar o botão **BOOT** durante o início do
 upload (quando aparece `Connecting....`), soltando depois.
 
 Referência de tamanho de um build limpo (esp32dev, 4 MB flash):
-RAM 15,1% (49.392 B), Flash 50,6% (795.625 B, do espaço de 1,5 MB).
+RAM 17,2% (56.424 B), Flash 50,7% (797.541 B, do espaço de 1,5 MB).
 
 <!-- Estes dois numeros sao MEDIDOS, nao mantidos a mao: saem do
      "pio run" e mudam a cada alteracao que mexa no tamanho do binario.
@@ -987,8 +1011,7 @@ Com o alvo já ligado, a serial mostra:
 === Sentinela Wake-on-LAN ===
 Firmware 1.0, compilado em Sep 11 2026 16:45:12
 Configuracao: lida da placa
-Alvo: servidor  192.168.X.Y  AA:BB:CC:DD:EE:FF
-Intervalo de monitoramento: 5 min
+Alvo: servidor  192.168.X.Y  AA:BB:CC:DD:EE:FF  a cada 300 s
 MAC do ESP32: 3C:61:05:XX:XX:XX
 
 Conectando no Wi-Fi...
@@ -1020,7 +1043,7 @@ Firmware 1.0, compilado em Sep 11 2026 16:45:12
 Reinicios desde a ultima queda de energia: 3
 Motivo do ultimo: reinicio periodico de higiene (1d 0h 0min)
 Configuracao: lida da placa
-Alvo: servidor  192.168.X.Y  AA:BB:CC:DD:EE:FF
+Alvo: servidor  192.168.X.Y  AA:BB:CC:DD:EE:FF  a cada 300 s
 ```
 
 Elas somem quando o aparelho é desligado da tomada — a contagem vive em
@@ -1030,16 +1053,15 @@ contadores.
 O **heap livre** aparece em todo ciclo como termômetro barato, não
 porque haja suspeita em aberto.
 
-O aparelho cria e destrói uma sessão de ping a cada 5 min, para sempre
+O aparelho cria e destrói uma sessão de ping a cada checagem, para sempre
 (~105 mil por ano), o que já levantou a dúvida de vazamento. Ela está
 encerrada: lendo o `ping_sock.c` do ESP-IDF, o `esp_ping_delete_session()`
 não libera nada na hora — só marca a sessão para encerrar. Quem libera é
 a tarefa interna do ping, que espera com prazo de 1 segundo e, ao ver a
 marca, sai devolvendo a memória, o buffer do pacote ICMP, o socket e a si
-mesma. Como o firmware espera 5 minutos até a próxima verificação, a
-margem é de 300 para 1.
+mesma. No menor intervalo permitido, 10 s, ainda sobram 10 para 1.
 
-A partir daí repete `continua online` a cada 5 minutos. Com o alvo
+A partir daí repete `continua online` no intervalo de cada máquina. Com o alvo
 desligado:
 
 ```
@@ -1094,6 +1116,7 @@ Reiniciando em 10s para tentar de novo...
 | `MAC do ESP32: <mac>` | Só no boot. O MAC do próprio aparelho, para reserva de DHCP no roteador e para identificá-lo na lista de clientes. |
 | `Pagina de status: http://<ip>` | Só no boot, **depois** de a rede existir. O endereço vem de `WiFi.localIP()`, então é o real nos dois modos. |
 | `Reinicios desde a ultima queda de energia: <n>` | Só no boot, e só se houve reinício. Vem da RTC RAM; zera quando falta energia. |
+| `Maquinas ainda em pausa: <n>` | Só no boot, e só se alguma pausa atravessou o reinício. |
 | `Motivo do ultimo: <texto>` | Acompanha a linha acima. Um dos motivos da tabela da seção de histórico. |
 | `Reinicio periodico de higiene (<tempo> de funcionamento).` | O reinício programado. O `<tempo>` é montado a partir de `REINICIO_PERIODICO_MS`, então acompanha a constante. **Não é defeito** — é a defesa cega descrita na seção própria. Esperado uma vez por dia. |
 | `[erro] nenhum magic packet saiu. Problema de rede no ESP32.` | O `sendto()` falhou nas três tentativas. Não é o alvo: é a pilha de rede do próprio ESP32. Costuma vir junto de instabilidade de Wi-Fi. |
@@ -1121,16 +1144,17 @@ a vigia**, e nenhuma mostra a senha:
 | `ERRO: secrets.h recusado (<campo>)` | Um valor do `secrets.h` não serve. Vale a configuração salva, se houver. |
 
 As três abaixo são falhas do próprio ESP32 dentro da checagem de ping.
-**Todas reiniciam o aparelho**, de propósito: nenhuma delas diz nada sobre
-o alvo, e devolvê-las como "alvo caído" faria a sentinela mandar
-Wake-on-LAN à toa num servidor que talvez esteja no ar, com o log
-culpando o alvo por um defeito local. Ver `alvoResponde()`.
+Nenhuma delas diz nada sobre o alvo, e por isso nenhuma muda o estado dele
+nem manda Wake-on-LAN. A checagem é refeita 10 s depois
+(`Falha da placa, nao da maquina. Repetindo em 10 s.`), e só a terceira falha
+**seguida** reinicia o aparelho (`Terceira falha seguida. Reiniciando.`). Ver
+`pingar()` e `aoPingar()`.
 
 | Mensagem | Significado |
 |---|---|
-| `[erro] nao foi possivel criar a sessao de ping` | O `esp_ping_new_session()` não conseguiu alocar: faltou heap ou socket livre. Se aparecer, conferir o heap livre dos ciclos anteriores no log. Reinicia, o que devolve memória e sockets ao estado inicial. |
-| `[erro] nao foi possivel iniciar a sessao de ping` | O `esp_ping_start()` recusou uma sessão que chegou a ser criada: faltou task, timer ou outro recurso interno. Mais raro que a anterior. Reinicia. |
-| `[erro] a sessao de ping nao terminou dentro do prazo` | O callback nunca chegou: a task do ping travou ou morreu. **O mais perigoso dos três por ser silencioso** — sem o callback, a contagem de respostas fica em zero para sempre e a sentinela seguiria "funcionando", só que cega, mandando WoL a cada ciclo. Reinicia, que é o que recupera a task. |
+| `[erro] nao foi possivel criar a sessao de ping` | O `esp_ping_new_session()` não conseguiu alocar: faltou heap ou socket livre. Se aparecer, conferir o heap livre dos ciclos anteriores no log. |
+| `[erro] nao foi possivel iniciar a sessao de ping` | O `esp_ping_start()` recusou uma sessão que chegou a ser criada: faltou task, timer ou outro recurso interno. Mais raro que a anterior. |
+| `[erro] a sessao de ping nao terminou dentro do prazo` | O callback nunca chegou: a task do ping travou ou morreu. **O mais perigoso dos três por ser silencioso** — sem o callback, a contagem de respostas fica em zero para sempre e a sentinela seguiria "funcionando", só que cega, mandando WoL a cada ciclo. |
 
 ### Erro de compilação esperado
 
@@ -1168,7 +1192,9 @@ com o número da linha, antes de qualquer trava rodar.
 | IP de um alvo ainda no valor do exemplo | `Um IP em SECRET_ALVOS ainda e o do exemplo. Troque em src/secrets.h pelo IP real do alvo.` |
 | MAC de um alvo ainda no valor do exemplo | `Um MAC em SECRET_ALVOS ainda e o do exemplo. Troque em src/secrets.h pelo MAC real do alvo.` |
 | Mais alvos do que o teto do projeto | `SECRET_ALVOS tem mais alvos do que o teto do projeto. Veja TETO_DE_ALVOS no main.cpp.` |
-| Mais de um alvo na lista (temporária) | `SECRET_ALVOS ainda aceita um alvo so: o firmware desta etapa vigia uma maquina. A lista com varias entra na etapa 3.` |
+| Intervalo de checagem fora de 10..3600 s | `Um intervalo de checagem em SECRET_ALVOS esta fora de 10..3600 s. Confira o quinto campo em src/secrets.h.` |
+| Checagens demais para a placa | `SECRET_ALVOS pede checagens demais. Some 10 / intervalo de cada maquina: nao pode passar de 1. Aumente algum intervalo ou tire uma maquina.` |
+| Mensagem do histórico cresceu demais | `Uma mensagem de Wake-on-LAN ou de pausa cresceu e nao cabe mais no historico com um nome de ALVO_NOME_MAX caracteres. Encurte a mensagem.` |
 | IP do ESP32 com número de octetos errado | `SECRET_ESP32_IP precisa ter exatamente 4 octetos em src/secrets.h.` |
 | IP do ESP32 ainda no valor do template | `SECRET_ESP32_IP ainda e o exemplo. Escolha em src/secrets.h um IP livre, fora da faixa de DHCP do roteador.` |
 | Gateway com número de octetos errado | `SECRET_GATEWAY_IP precisa ter exatamente 4 octetos em src/secrets.h.` |
@@ -1474,11 +1500,17 @@ recuperação escolhido.
 
 ## Estado conhecido
 
-- **Teste automatizado só do histórico.** `pio test -e native` roda no PC,
-  sem placa. O resto do firmware é validado por serial monitor.
+- **Teste automatizado do que decide, não do que fala com a rede.**
+  `pio test -e native` roda no PC, sem placa: histórico, configuração e
+  escalonador. Wi-Fi, ping, envio do pacote e página são validados na placa.
+- **A pausa ainda não tem botão.** O firmware sabe pausar uma máquina por
+  12 h, mas a página é só leitura até existir login.
+- **Um pedido lento à página segura a vigia.** As duas rodam na mesma fila.
+  Quem mandar um pedido letra por letra atrasa as checagens enquanto
+  insistir.
 - **Sem OTA.** Cada mudança exige cabo USB.
 - **Nada é gravado em disco.** Existe a página de status e existe o
-  histórico de 20 ocorrências, mas os dois vivem em RAM: o reinício os
+  histórico de ocorrências, mas os dois vivem em RAM: o reinício os
   apaga, e o reinício de higiene acontece a cada 24 h no padrão. A única exceção é
   o contador de reinícios e o motivo do último, que ficam em RTC RAM e
   sobrevivem ao reset por software — mas não a queda de energia. Não há
@@ -1492,15 +1524,14 @@ recuperação escolhido.
   ping.
 - **Falha interna da checagem não cai mais nesse caso.** Isto deixou de
   ser verdade para as três falhas do próprio ESP32 dentro de
-  `alvoResponde()`: elas não saem mais como "alvo caído", reiniciam o
-  aparelho com o motivo gravado. A ambiguidade que restou é só a de
+  `pingar()`: elas não saem mais como "alvo caído". A ambiguidade que restou é só a de
   rede, do item acima.
 - **Credencial em texto claro no binário.** Inerente ao Arduino. Ver a
   seção Segurança.
 - **Sem alarme.** Se o alvo nunca subir, o ESP32 tenta para sempre em
   silêncio. Não há notificação para fora.
-- **Falha local reinicia, e o reinício zera o estado.** As três falhas da
-  checagem de ping reiniciam o aparelho de propósito. O efeito colateral é
+- **Três falhas locais seguidas reiniciam, e o reinício zera o estado.** O
+  efeito colateral é
   que `estado` e `tentativasWol` se perdem: se o alvo estava offline
   há várias tentativas, o contador volta a zero e as retentativas rápidas
   recomeçam. Custo aceitável — o primeiro ciclo após o boot já pinga e
