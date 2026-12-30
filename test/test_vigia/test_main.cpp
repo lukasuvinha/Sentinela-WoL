@@ -55,6 +55,7 @@ void uma_maquina_fora_tres_rapidas_e_depois_5_min() {
   }
   TEST_ASSERT_EQUAL_INT(SUBIU, pinga(0, PING_RESPONDEU));
   TEST_ASSERT_EQUAL_INT(0, vs[0].tentativasWol);
+  TEST_ASSERT_EQUAL_INT(6, vs[0].subiuApos);
   TEST_ASSERT_EQUAL_INT(6, vs[0].wolTotal);
 }
 // LIM-05: intervalo curto nao vira martelada em maquina desligada.
@@ -104,6 +105,22 @@ void doze_segundos_entre_maquinas_diferentes() {
   t += 11999; espera(NADA, 0);
   t += 1;     espera(ACORDAR, 2);
 }
+// A folga da mesma maquina nao e passe livre: com boot de 10 s ela voltava
+// antes dos 12 s e passava na frente de quem ja esperava.
+void quem_ja_foi_acordada_nao_fura_a_fila() {
+  montar(2, 300, 10);
+  pinga(0, PING_SEM_RESPOSTA); pinga(1, PING_SEM_RESPOSTA);
+  aoAcordar(v, 0, ms[0], t);
+  t += 10000; espera(PINGAR, 0); pinga(0, PING_SEM_RESPOSTA);
+  espera(NADA, 0);
+  t += 2000; espera(ACORDAR, 1);
+}
+void sozinha_nao_espera_os_12_segundos() {
+  montar(1, 300, 10);
+  pinga(0, PING_SEM_RESPOSTA); aoAcordar(v, 0, ms[0], t);
+  t += 10000; pinga(0, PING_SEM_RESPOSTA);
+  espera(ACORDAR, 0);
+}
 // Uma na fila de acordar nao pode parar a checagem das outras.
 void fila_de_acordar_nao_segura_os_pings() {
   montar(3);
@@ -125,6 +142,7 @@ void tudo_vale_na_virada_do_relogio() {
   montar(2, 300, 60, 0xFFFFFFFFu - 5000);          // vira em 5 s
   pinga(0, PING_SEM_RESPOSTA); pinga(1, PING_SEM_RESPOSTA);
   espera(ACORDAR, 0); aoAcordar(v, 0, ms[0], t);
+  espera(NADA, 0);
   t += 11999; espera(NADA, 0);                     // ja virou
   t += 1;     espera(ACORDAR, 1); aoAcordar(v, 1, ms[1], t);
   t += 47999; espera(NADA, 0);
@@ -205,7 +223,7 @@ void ataque_ou_lixo_na_memoria_de_pausas() {
 
 // ---- simulacao: LIM-03, LIM-04 e VIG-06 ----
 // Tempos medidos na placa: 1,8 s no ar, 3,4 s fora, 0,6 s para os pacotes.
-struct Medida { double ocupada; uint32_t maiorAtraso; int esquecidas; uint32_t menorEspaco; int acordadas; uint32_t ultimaAcordada; };
+struct Medida { double ocupada; uint32_t maiorAtraso; int esquecidas; uint32_t menorEspaco; int acordadas; uint32_t maiorFila; };
 static Medida simular(int total, int seg, int boot, bool foraDoAr, uint32_t horas) {
   montar(total, (uint16_t)seg, (uint16_t)boot);
   Medida r = {0, 0, 0, 0xFFFFFFFFu, 0, 0};
@@ -223,24 +241,30 @@ static Medida simular(int total, int seg, int boot, bool foraDoAr, uint32_t hora
       ultimoPing[p.maquina] = t;
       pinga(p.maquina, foraDoAr ? PING_SEM_RESPOSTA : PING_RESPONDEU);
     } else if (p.acao == ACORDAR) {
+      if (t - vs[p.maquina].querDesde > r.maiorFila) r.maiorFila = t - vs[p.maquina].querDesde;
       if (houve && t - wolAntes < r.menorEspaco) r.menorEspaco = t - wolAntes;
       t += 600; gasto += 600; houve = true;
-      if (wol[p.maquina]++ == 0) { r.acordadas++; r.ultimaAcordada = t; }
+      if (wol[p.maquina]++ == 0) r.acordadas++;
       aoAcordar(v, p.maquina, ms[p.maquina], t); wolAntes = t;
     }
     t += 50;
   }
-  for (int i = 0; i < total; i++) if (ultimoPing[i] == 0 || fim - ultimoPing[i] > 3600000u) r.esquecidas++;
+  for (int i = 0; i < total; i++) if (ultimoPing[i] == 0 || ultimoPing[i] + 3600000u < fim) r.esquecidas++;
   r.ocupada = 100.0 * gasto / fim;
   return r;
 }
 void doze_fora_todas_checadas_e_acordadas_com_folga() {
+  char linha[120];
   for (int boot = 10; boot <= 600; boot += 59) {
     const Medida r = simular(12, 120, boot, true, 4);
     TEST_ASSERT_EQUAL_INT(0, r.esquecidas);
     TEST_ASSERT_EQUAL_INT(12, r.acordadas);
     TEST_ASSERT_TRUE(r.menorEspaco >= 12000);
     TEST_ASSERT_TRUE(r.ocupada < 50);
+    snprintf(linha, sizeof(linha), "boot %d s: fila de acordar %lu ms, ocupada %.0f%%", boot, (unsigned long)r.maiorFila, r.ocupada);
+    TEST_MESSAGE(linha);
+    // 11 na frente, cada uma com 12 s mais um ping que pode estar no meio.
+    TEST_ASSERT_TRUE(r.maiorFila <= 11 * 16000);
   }
 }
 void sobrecarga_atrasa_mas_nao_esquece() {
@@ -249,8 +273,8 @@ void sobrecarga_atrasa_mas_nao_esquece() {
   for (int fora = 0; fora < 2; fora++) {
     for (int i = 0; i < 7; i++) {
       const Medida r = simular(totais[i], 120, 60, fora, 8);
-      snprintf(linha, sizeof(linha), "%3d maquinas %s: ocupada %.0f%%, maior atraso %lu s, esquecidas %d",
-               totais[i], fora ? "fora " : "no ar", r.ocupada, (unsigned long)(r.maiorAtraso / 1000), r.esquecidas);
+      snprintf(linha, sizeof(linha), "%3d maquinas %s: ocupada %.0f%%, maior atraso %lu s, fila de acordar %lu s, esquecidas %d",
+               totais[i], fora ? "fora " : "no ar", r.ocupada, (unsigned long)(r.maiorAtraso / 1000), (unsigned long)(r.maiorFila / 1000), r.esquecidas);
       TEST_MESSAGE(linha);
       TEST_ASSERT_EQUAL_INT(0, r.esquecidas);
       if (fora) TEST_ASSERT_TRUE(r.menorEspaco >= 12000);
@@ -277,6 +301,8 @@ int main() {
   RUN_TEST(so_a_que_caiu_e_acordada);
   RUN_TEST(cada_uma_no_seu_intervalo);
   RUN_TEST(doze_segundos_entre_maquinas_diferentes);
+  RUN_TEST(quem_ja_foi_acordada_nao_fura_a_fila);
+  RUN_TEST(sozinha_nao_espera_os_12_segundos);
   RUN_TEST(fila_de_acordar_nao_segura_os_pings);
   RUN_TEST(a_mais_atrasada_vem_primeiro);
   RUN_TEST(tudo_vale_na_virada_do_relogio);
