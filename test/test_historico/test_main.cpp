@@ -93,10 +93,10 @@ void com_21_a_mais_antiga_sai_da_lista_mas_conta() {
 }
 
 void historico_cheio_descarta_a_mais_antiga() {
-  for (int i = 0; i < 25; i++) comum(i, "evento %d", i);
+  for (int i = 0; i < HISTORICO_TAMANHO + 5; i++) comum(i, "evento %d", i);
   TEST_ASSERT_EQUAL_INT(HISTORICO_TAMANHO, h.total);
-  TEST_ASSERT_EQUAL_STRING("evento 24", ocorrencia(h, 0).texto);
-  TEST_ASSERT_EQUAL_STRING("evento 5", ocorrencia(h, 19).texto);
+  TEST_ASSERT_EQUAL_STRING("evento 68", ocorrencia(h, 0).texto);
+  TEST_ASSERT_EQUAL_STRING("evento 5", ocorrencia(h, HISTORICO_TAMANHO - 1).texto);
 }
 
 void agrupa_tambem_na_virada_do_vetor() {
@@ -107,7 +107,7 @@ void agrupa_tambem_na_virada_do_vetor() {
   oscilar(2 * MIN, 1);
   TEST_ASSERT_EQUAL_INT(HISTORICO_TAMANHO, h.total);
   TEST_ASSERT_EQUAL_UINT32(2, ocorrencia(h, 0).quedas);
-  TEST_ASSERT_EQUAL_STRING("evento 0", ocorrencia(h, 19).texto);
+  TEST_ASSERT_EQUAL_STRING("evento 0", ocorrencia(h, HISTORICO_TAMANHO - 1).texto);
 }
 
 void posicao_reaproveitada_nao_herda_quedas() {
