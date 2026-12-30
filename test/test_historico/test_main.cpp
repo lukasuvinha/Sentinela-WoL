@@ -161,6 +161,16 @@ void buffer_curto_corta_sem_estourar() {
   TEST_ASSERT_EQUAL_CHAR('X', curto[16]);
 }
 
+void quantas_aparecem_cresce_com_as_maquinas() {
+  TEST_ASSERT_EQUAL_INT(0, ocorrenciasVisiveis(h, 1));
+  for (int i = 0; i < 500; i++) comum(i, "evento %d", i);
+  TEST_ASSERT_EQUAL_INT(20, ocorrenciasVisiveis(h, 1));   // como sempre foi
+  TEST_ASSERT_EQUAL_INT(24, ocorrenciasVisiveis(h, 2));
+  TEST_ASSERT_EQUAL_INT(64, ocorrenciasVisiveis(h, 12));
+  TEST_ASSERT_EQUAL_INT(HISTORICO_TAMANHO, ocorrenciasVisiveis(h, 100));
+  TEST_ASSERT_EQUAL_INT(20, ocorrenciasVisiveis(h, 0));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(uma_queda_vira_uma_linha_sem_lista);
@@ -176,5 +186,6 @@ int main() {
   RUN_TEST(volta_sem_queda_ganha_linha_propria);
   RUN_TEST(pior_caso_cabe_nos_buffers);
   RUN_TEST(buffer_curto_corta_sem_estourar);
+  RUN_TEST(quantas_aparecem_cresce_com_as_maquinas);
   return UNITY_END();
 }
