@@ -82,12 +82,21 @@ sentinela-wol/
 ├── CONTRIBUTING.md          # como contribuir
 ├── .gitignore                # protege credenciais e artefatos de build
 ├── platformio.ini            # env esp32dev, platform fixado em 7.1.1
+├── partitions.csv            # divisao da flash
 ├── src/
 │   ├── main.cpp              # firmware
 │   ├── historico.h           # historico de ocorrencias, sem Arduino
+│   ├── configuracao.h        # formato da configuracao salva, sem Arduino
+│   ├── configuracao_guarda.h # escolha entre a salva e a do secrets.h
+│   ├── configuracao_nvs.h    # ponte com a memoria da placa
+│   ├── html.h                # nome de maquina nao vira codigo na pagina
 │   └── secrets.example.h     # template publico, so placeholders
 ├── test/
-│   └── test_historico/       # testes que rodam no PC
+│   ├── test_historico/       # testes que rodam no PC
+│   ├── test_config/
+│   ├── test_guarda/
+│   ├── test_html/
+│   └── test_particoes/
 └── .vscode/
     └── extensions.json       # recomenda a extensao PlatformIO
 ```
@@ -133,7 +142,25 @@ $EDITOR src/secrets.h
 | `SECRET_ALVOS` | A **lista** de máquinas vigiadas. Formato descrito abaixo. | — | sim |
 | `SECRET_ESP32_IP` | IP que o próprio ESP32 assume. Precisa estar **fora da faixa de DHCP** do roteador. | Painel do roteador, na configuração de DHCP. | sim |
 | `SECRET_GATEWAY_IP` | Endereço do roteador. Serve de gateway e de DNS. | `ip route \| grep default` | sim |
-| `SECRET_MASCARA_REDE` | Máscara da rede local. | Quase sempre `255, 255, 255, 0`. | **só quantidade** |
+| `SECRET_MASCARA_REDE` | Máscara da rede local. | Quase sempre `255, 255, 255, 0`. | **quantidade e formato** |
+
+### A configuração fica salva na placa
+
+No primeiro boot a placa importa o `secrets.h` e guarda uma cópia na área
+`nvs` da flash. Dali em diante é essa cópia que vale, e ela sobrevive a
+reinício, a falta de luz e à gravação de outro firmware.
+
+**O `secrets.h` continua mandando quando muda.** Editou e regravou, a placa
+importa de novo. Se ele não mudou, a cópia salva é mantida.
+
+São duas cópias iguais, gravadas uma por vez e relidas. Uma estragada é
+refeita a partir da outra; com as duas estragadas, vale o `secrets.h`. Em
+nenhum caso a placa para ou reinicia por causa da configuração: ela avisa e
+segue vigiando.
+
+O `partitions.csv` divide a flash em dois espaços de programa de 1,5 MB e
+896 KB reservados para um log futuro. **Quem vem de uma versão anterior
+precisa gravar pelo cabo uma vez**, porque a divisão só muda assim.
 
 ### O formato da lista de alvos
 
@@ -237,7 +264,7 @@ lista de emergência interna que existe só para o compilador não despejar
 uma dúzia de erros sobre símbolos que não existem, enterrando a linha que
 interessa.
 
-### Por que a máscara é a única sem trava de valor
+### Por que a máscara é a única sem trava contra o exemplo
 
 As outras sete rejeitam o valor de exemplo em tempo de compilação: se
 você copiar o template e esquecer de editar, o build falha com uma
@@ -246,8 +273,8 @@ mensagem dizendo qual campo trocar.
 Com a máscara isso não funciona. `255.255.255.0` é a máscara legítima da
 grande maioria das redes domésticas — rejeitar esse valor daria falso
 positivo em quase toda instalação real, e obrigaria a inventar um valor
-"não-exemplo" que provavelmente estaria errado. Nela só a quantidade de
-octetos é conferida.
+"não-exemplo" que provavelmente estaria errado. Nela são conferidos a
+quantidade de octetos e o formato: `255, 0, 255, 0` não passa.
 
 As travas de MAC e IP conferem duas coisas: a quantidade de bytes (um MAC
 com cinco bytes não compila, em vez de ter o sexto preenchido com zero em
@@ -387,7 +414,7 @@ que é o ponto exato onde entra o laço.
 |---|---|---|
 | Máquina | Nome | Vem do campo **nome** da entrada em `SECRET_ALVOS`. Em cor neutra, e não junto do estado: pintar o nome de verde faria parecer que ele faz parte do estado. |
 | Máquina | Estado e "há ..." | `ONLINE`, `OFFLINE` ou `verificando`, colorido, e há quanto tempo está assim. Conta desde a última **transição**, não desde o boot. |
-| Máquina | IP&nbsp;/&nbsp;MAC | Os valores compilados, vindos do `secrets.h`. Serve para conferir na hora se o firmware gravado é o que se pensa que é. |
+| Máquina | IP&nbsp;/&nbsp;MAC | Os da configuração em uso. Serve para conferir na hora se o firmware gravado é o que se pensa que é. |
 | Máquina | Última verificação | Há quanto tempo foi o último ping. |
 | Máquina | Próxima&nbsp;em | Quanto falta para a próxima. Mostra `agora` quando o ciclo já deveria ter acontecido — o aparelho está no meio de uma checagem. |
 | Máquina | WoL desde a última subida | Magic packets enviados desde a última vez que o alvo respondeu. Zera quando ele sobe. |
@@ -826,19 +853,19 @@ Demais regras:
   ```bash
   git add -A && git status --porcelain
   ```
-  Devem aparecer apenas: `.gitignore`, `README.md`, `platformio.ini`,
-  `src/main.cpp`, `src/historico.h`, `src/secrets.example.h`,
-  `test/test_historico/test_main.cpp` e `.vscode/extensions.json`.
+  Devem aparecer apenas os arquivos da seção "Estrutura de arquivos".
 - Se `secrets.h` for commitado por acidente, tratar a senha como vazada:
   **trocar a senha do Wi-Fi**. Remover o arquivo num commit seguinte não
   resolve — o valor continua no histórico do git.
 - Quem tem o firmware tem a senha da rede. Se o ESP32 for emprestado,
   descartado ou vendido, apagar a flash (`esptool.py erase_flash`).
 - O firmware chama `WiFi.persistent(false)`. O padrão do core é `true`, o
-  que guardaria a senha também na NVS — uma segunda cópia, sem utilidade
-  aqui, já que as credenciais vêm compiladas via `secrets.h`.
-
-  **A chamada precisa vir antes de `WiFi.mode()`**, e isso não é óbvio:
+  que gravaria a senha na NVS a cada conexão, gastando a flash à toa.
+- **A senha está na flash em dois lugares, em texto claro**: no programa e
+  na configuração salva. Depois de trocar a senha do Wi-Fi, a antiga ainda
+  pode ser lida ali por um tempo. Quem tem a placa na mão lê as duas; para
+  passar a placa adiante, vale o `erase_flash` do item acima.
+- **A ordem do `persistent(false)` importa.** A chamada precisa vir antes de `WiFi.mode()`, e isso não é óbvio:
   `persistent()` só grava uma flag interna. Quem age sobre ela é
   `wifiLowLevelInit()`, que roda uma única vez (protegida por
   `lowLevelInitDone`) e é disparada justamente pelo `WiFi.mode()`. Chamar
@@ -943,7 +970,7 @@ Algumas placas exigem segurar o botão **BOOT** durante o início do
 upload (quando aparece `Connecting....`), soltando depois.
 
 Referência de tamanho de um build limpo (esp32dev, 4 MB flash):
-RAM 14,8% (48.592 B), Flash 60,1% (788.165 B).
+RAM 15,1% (49.392 B), Flash 50,6% (795.625 B, do espaço de 1,5 MB).
 
 <!-- Estes dois numeros sao MEDIDOS, nao mantidos a mao: saem do
      "pio run" e mudam a cada alteracao que mexa no tamanho do binario.
@@ -959,6 +986,7 @@ Com o alvo já ligado, a serial mostra:
 ```
 === Sentinela Wake-on-LAN ===
 Firmware 1.0, compilado em Sep 11 2026 16:45:12
+Configuracao: lida da placa
 Alvo: servidor  192.168.X.Y  AA:BB:CC:DD:EE:FF
 Intervalo de monitoramento: 5 min
 MAC do ESP32: 3C:61:05:XX:XX:XX
@@ -991,6 +1019,7 @@ abaixo do carimbo de versão:
 Firmware 1.0, compilado em Sep 11 2026 16:45:12
 Reinicios desde a ultima queda de energia: 3
 Motivo do ultimo: reinicio periodico de higiene (1d 0h 0min)
+Configuracao: lida da placa
 Alvo: servidor  192.168.X.Y  AA:BB:CC:DD:EE:FF
 ```
 
@@ -1069,6 +1098,28 @@ Reiniciando em 10s para tentar de novo...
 | `Reinicio periodico de higiene (<tempo> de funcionamento).` | O reinício programado. O `<tempo>` é montado a partir de `REINICIO_PERIODICO_MS`, então acompanha a constante. **Não é defeito** — é a defesa cega descrita na seção própria. Esperado uma vez por dia. |
 | `[erro] nenhum magic packet saiu. Problema de rede no ESP32.` | O `sendto()` falhou nas três tentativas. Não é o alvo: é a pilha de rede do próprio ESP32. Costuma vir junto de instabilidade de Wi-Fi. |
 
+A linha `Configuracao: <origem>` sai em todo boot, e diz de onde veio o que
+está em uso:
+
+| Origem | Significado |
+|---|---|
+| `lida da placa` | O normal. |
+| `importada do secrets.h (memoria vazia ou apagada)` | Primeiro boot, ou a área foi apagada. Se a placa já estava em uso, a configuração salva se perdeu. |
+| `importada de novo, porque o secrets.h mudou` | Primeiro boot depois de editar o `secrets.h` e regravar. |
+| `a do secrets.h, sem usar a salva` | Houve problema com a salva. Vem com uma das mensagens abaixo. |
+
+Estas aparecem logo depois, e também no histórico da página. **Nenhuma para
+a vigia**, e nenhuma mostra a senha:
+
+| Mensagem | Significado |
+|---|---|
+| `ERRO: copia da configuracao estragada, usei a outra` | Já foi refeita. Se repetir, a flash pode estar no fim da vida. |
+| `ERRO: configuracao estragada, usei a do secrets.h` | As duas cópias estavam ruins. |
+| `ERRO: memoria da configuracao nao abriu` | Vale o `secrets.h`; nada é salvo. |
+| `ERRO: a configuracao nao foi gravada na placa` | Memória cheia ou com defeito. A placa tenta de novo no próximo boot. |
+| `ERRO: configuracao de firmware mais novo, nao mexi` | Um firmware antigo foi gravado por cima de um mais novo. Ele usa o `secrets.h` e não apaga a do outro. |
+| `ERRO: secrets.h recusado (<campo>)` | Um valor do `secrets.h` não serve. Vale a configuração salva, se houver. |
+
 As três abaixo são falhas do próprio ESP32 dentro da checagem de ping.
 **Todas reiniciam o aparelho**, de propósito: nenhuma delas diz nada sobre
 o alvo, e devolvê-las como "alvo caído" faria a sentinela mandar
@@ -1123,9 +1174,21 @@ com o número da linha, antes de qualquer trava rodar.
 | Gateway com número de octetos errado | `SECRET_GATEWAY_IP precisa ter exatamente 4 octetos em src/secrets.h.` |
 | Gateway ainda no valor do template | `SECRET_GATEWAY_IP ainda e o exemplo. Troque em src/secrets.h pelo IP do seu roteador.` |
 | Máscara com número de octetos errado | `SECRET_MASCARA_REDE precisa ter exatamente 4 octetos em src/secrets.h.` |
+| SSID com mais de 32 caracteres | `SECRET_WIFI_SSID passa de 32 caracteres em src/secrets.h. Nenhuma rede Wi-Fi tem nome maior.` |
+| Senha com mais de 64 caracteres | `SECRET_WIFI_PASSWORD passa de 64 caracteres em src/secrets.h. O Wi-Fi nao aceita senha maior.` |
+| Senha com menos de 8 caracteres | `SECRET_WIFI_PASSWORD tem menos de 8 caracteres em src/secrets.h. O Wi-Fi nao aceita senha menor.` |
+| Senha de 64 caracteres que não é chave hexadecimal | `SECRET_WIFI_PASSWORD com 64 caracteres so pode ser a chave em hexadecimal. Senha comum vai ate 63.` |
+| IP de um alvo que nenhuma máquina pode ter | `Um IP em SECRET_ALVOS nao pode ser de uma maquina: comeca com 0, 127 ou 224 em diante. Confira em src/secrets.h.` |
+| IP de um alvo igual ao do ESP32 | `Um IP em SECRET_ALVOS e o do proprio ESP32. Ele responderia sempre, e a queda da maquina nunca seria vista.` |
+| MAC de um alvo impossível | `Um MAC em SECRET_ALVOS e zerado, de grupo ou de broadcast. Use em src/secrets.h o da placa de rede da maquina.` |
+| IP do ESP32 impossível | `SECRET_ESP32_IP nao serve para um aparelho: comeca com 0, 127 ou 224 em diante. Confira em src/secrets.h.` |
+| IP do roteador impossível | `SECRET_GATEWAY_IP nao serve para um roteador: comeca com 0, 127 ou 224 em diante. Confira em src/secrets.h.` |
+| Máscara inválida | `SECRET_MASCARA_REDE nao e uma mascara valida em src/secrets.h. O comum em casa e 255, 255, 255, 0.` |
+| Mudou o tamanho do nome num arquivo e não no outro | `O nome em configuracao.h e o ALVO_NOME_MAX precisam andar juntos.` |
 
-Quem copia o template e não edita nada recebe sete delas de uma vez: as
-três de `Preencha` mais as quatro de `ainda e o exemplo`. As de
+Quem copia o template e não edita nada recebe oito delas de uma vez: as
+três de `Preencha`, as quatro de `ainda e o exemplo` e a do nome comprido,
+porque o placeholder do nome passa de 18 caracteres. As de
 quantidade e as de campo vazio não disparam nesse caso, porque o template
 tem a contagem certa de bytes e nenhum campo em branco.
 
