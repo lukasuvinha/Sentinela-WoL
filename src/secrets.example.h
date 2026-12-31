@@ -36,9 +36,9 @@
 // As barras invertidas no fim de cada linha sao obrigatorias: isto e uma
 // macro, e sem elas a definicao termina na primeira quebra de linha.
 //
-// NESTA VERSAO A LISTA ACEITA UMA MAQUINA SO. Varias entram numa etapa
-// futura; por enquanto o build para se houver mais de uma, para que
-// nenhuma seja ignorada em silencio.
+// Ate 12 maquinas, uma por linha. Um quinto campo, opcional, diz de quantos
+// em quantos segundos checar, de 10 a 3600; sem ele, 300 (5 min). Quanto menor
+// o intervalo, menos maquinas cabem: ver "Varias maquinas" no README.
 #define SECRET_ALVOS { \
   { "PREENCHER_NOME_DO_ALVO", Ipv4(192, 0, 2, 100), Mac(0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF), 90 }, \
 }

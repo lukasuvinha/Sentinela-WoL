@@ -1,0 +1,19 @@
+# Divisao da flash de 4 MB.
+#
+# So da para mudar esta tabela por cabo. Por isso ela ja reserva o que a v2
+# vai precisar: dois espacos de programa, para a atualizacao pelo navegador,
+# e a area do log.
+#
+# nvs, otadata e o inicio do app0 estao no mesmo lugar da tabela padrao do
+# core, DE PROPOSITO: gravar este firmware nao apaga o que ja existe na nvs,
+# e um firmware antigo continua podendo ser gravado por cima.
+#
+# O nome "spiffs" e o que o LittleFS do core procura por padrao.
+#
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000
+otadata,  data, ota,      0xE000,   0x2000
+app0,     app,  ota_0,    0x10000,  0x180000
+app1,     app,  ota_1,    0x190000, 0x180000
+spiffs,   data, spiffs,   0x310000, 0xE0000
+coredump, data, coredump, 0x3F0000, 0x10000
